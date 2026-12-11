@@ -1,6 +1,5 @@
 // ----------------------------------------------------------------------
 // Type domain Pendaftaran Pasien
-// Lokasi yang disarankan: src/types/domain/pendaftaran.ts
 // ----------------------------------------------------------------------
 
 type JenisIdentitas = 'NIK' | 'TANPA_NIK' | 'WNA';
@@ -65,9 +64,16 @@ interface Wilayah {
 // ---- Cek NIK ---------------------------------------------------------
 type NikStatus = 'idle' | 'checking' | 'available' | 'exists' | 'error';
 
+/** Data minimum pasien yang NIK-nya sudah terdaftar (backend sengaja tidak mengirim data lengkap). */
+interface PasienTerdaftarRingkas {
+    id: number;
+    nomorRM: string;
+    namaLengkap: string;
+}
+
 interface CekNikResult {
     terdaftar: boolean;
-    pasien: Pendaftaran | null;
+    pasien: PasienTerdaftarRingkas | null;
 }
 
 // ---- Payload & error API ---------------------------------------------
@@ -92,6 +98,7 @@ export type {
     WilayahLevel,
     NikStatus,
     CekNikResult,
+    PasienTerdaftarRingkas,
     SimpanPasienPayload,
     ApiRejectValue,
 };

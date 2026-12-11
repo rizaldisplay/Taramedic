@@ -1,4 +1,3 @@
-// Lokasi: src/types/domain/lokasiPelayanan.ts
 // Master data Lokasi Pelayanan (lokasi fisik pelayanan, terpisah dari unit klinis). Bisa berjenjang: Gedung > Lantai > Ruang.
 
 export type TipeLokasi = 'Gedung' | 'Lantai' | 'Ruang' | 'Area Lainnya';

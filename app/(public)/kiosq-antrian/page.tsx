@@ -2,18 +2,28 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAnnouncement } from "@/hooks/useAnnouncement";
 import { useQueueRealtime } from "@/hooks/use-queue-realtime";
 import type { AnnouncementSettings } from "@/types/announcement";
+import { DEFAULT_CONFIG } from "@/features/pelayanan-pasien/antrean-publik/layar-antrean/components/SettingLayar";
+import {
+  fetchPublicDisplayBoard,
+  fetchPublicDisplayConfig,
+  type PublicDisplayBoard,
+  type PublicQueueDisplayConfig,
+} from "@/features/pelayanan-pasien/antrean-publik/layar-antrean/services/queueDisplayApi";
+import { getEcho } from "@/lib/realtime/echo";
+import DoctorSchedulePanel from "@/features/pelayanan-pasien/antrean-publik/layar-antrean/components/tv/DoctorSchedulePanel";
+import YouTubePanel from "@/features/pelayanan-pasien/antrean-publik/layar-antrean/components/tv/YouTubePanel";
+import type { RawAnnouncementPayload } from "@/types/announcement";
 import {
   Volume2,
   Monitor,
   Users,
   Calendar,
   Bell,
-  Info,
   Phone,
   AtSign,
   Globe,
@@ -21,6 +31,8 @@ import {
   MessageCircle,
   QrCode,
   Headphones,
+  Maximize2,
+  Minimize2,
   type LucideIcon,
 } from "lucide-react";
 
@@ -39,6 +51,87 @@ export interface AnnouncementPayload {
 const LOGO_SRC = "/logo/06%20Taramedic%20Logo%20-%20Biru%20Full%20Horizontal.png";
 const TIME_ZONE = "Asia/Jakarta";
 const ANIMATION_DURATION_MS = 2500;
+// Layar TV jarang dimuat ulang; ambil ulang konfigurasi berkala agar
+// perubahan dari halaman Layar Antrean ikut berlaku.
+const CONFIG_REFRESH_MS = 60_000;
+
+const DEFAULT_DISPLAY_CONFIG: PublicQueueDisplayConfig = {
+  ...DEFAULT_CONFIG,
+  unitLabel: "Semua Unit",
+};
+
+function useDisplayConfig(unitId: string | null) {
+  const [config, setConfig] = useState<PublicQueueDisplayConfig>(DEFAULT_DISPLAY_CONFIG);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () =>
+      fetchPublicDisplayConfig(unitId)
+        .then((next) => {
+          if (!cancelled) setConfig(next);
+        })
+        // Server tidak terjangkau: tetap tampil dengan konfigurasi terakhir/default.
+        .catch(() => {});
+
+    load();
+    const timer = setInterval(load, CONFIG_REFRESH_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [unitId]);
+
+  return config;
+}
+
+// Cadangan bila event realtime terlewat (Reverb putus, TV tidur, dsb.).
+const BOARD_REFRESH_MS = 30_000;
+
+/**
+ * Keadaan papan dari server untuk unit layar ini: panggilan terakhir & antrean
+ * berikutnya. Dimuat saat layar dibuka, setiap ada perubahan antrean
+ * (`queue-board`), dan berkala — sehingga refresh tidak mengosongkan layar.
+ */
+function useDisplayBoard(unitId: string) {
+  const [board, setBoard] = useState<PublicDisplayBoard | null>(null);
+
+  const refresh = useCallback(() => {
+    fetchPublicDisplayBoard(unitId)
+      .then(setBoard)
+      // Gagal sementara: pertahankan data terakhir yang tampil.
+      .catch(() => {});
+  }, [unitId]);
+
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, BOARD_REFRESH_MS);
+
+    const echo = getEcho();
+    const channel = echo?.channel("queue-board").listen(".queue.updated", refresh);
+
+    return () => {
+      clearInterval(timer);
+      channel?.stopListening(".queue.updated", refresh);
+    };
+  }, [refresh]);
+
+  return { board, refresh };
+}
+
+function enterFullScreen() {
+  if (document.fullscreenElement) return;
+  document.documentElement.requestFullscreen?.().catch(() => {});
+}
+
+function useIsFullScreen() {
+  const [isFullScreen, setIsFullScreen] = useState(false);
+  useEffect(() => {
+    const onChange = () => setIsFullScreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+  return isFullScreen;
+}
 
 // Di luar komponen supaya referensinya stabil (tidak dibuat ulang tiap render)
 const DISPLAY_SETTINGS: Partial<AnnouncementSettings> = {
@@ -55,42 +148,6 @@ const DISPLAY_SETTINGS: Partial<AnnouncementSettings> = {
   tts_style: "natural",
   online_pitch: 1,
 };
-
-// Data Dummy Jadwal Dokter
-const doctorSchedule = [
-  {
-    id: 1,
-    name: "dr. Andi Wijaya, Sp.PD",
-    specialty: "Spesialis Penyakit Dalam",
-    time: "08.00 - 12.00",
-    room: "Poli 1",
-    img: "/images/dokter1.png",
-  },
-  {
-    id: 2,
-    name: "dr. Siti Nurhaliza, Sp.OG",
-    specialty: "Spesialis Kandungan",
-    time: "12.00 - 16.00",
-    room: "Poli 2",
-    img: "/images/dokter2.png",
-  },
-  {
-    id: 3,
-    name: "dr. Budi Santoso, Sp.S",
-    specialty: "Spesialis Saraf",
-    time: "16.00 - 20.00",
-    room: "Poli 3",
-    img: "/images/dokter3.png",
-  },
-  {
-    id: 4,
-    name: "dr. Maya Lestari, Sp.KK",
-    specialty: "Spesialis Kulit & Kelamin",
-    time: "09.00 - 13.00",
-    room: "Poli 4",
-    img: "/images/dokter4.png",
-  },
-];
 
 const infoItems: {
   icon: LucideIcon;
@@ -143,21 +200,59 @@ interface QueueBoardProps {
    * Jika tidak dikirim, nomor diperkirakan dari nomor yang sedang dipanggil.
    */
   nextQueues?: string[];
+  /** Konfigurasi dari halaman Layar Antrean (per unit). */
+  displayConfig?: PublicQueueDisplayConfig;
+  /** Panggilan terakhir dari server untuk unit ini (ditampilkan saat layar dibuka). */
+  serverCall?: RawAnnouncementPayload | null;
+  /** Hanya pengumuman yang lolos filter ini yang disuarakan (unit layar). */
+  acceptAnnouncement?: (announcement: RawAnnouncementPayload) => boolean;
+  /** Muat ulang papan dari server setelah ada pengumuman. */
+  onRealtimeUpdate?: () => void;
 }
 
 function QueueBoard({
   autostart = false,
   nextQueues,
+  displayConfig = DEFAULT_DISPLAY_CONFIG,
+  serverCall = null,
+  acceptAnnouncement,
+  onRealtimeUpdate,
 }: QueueBoardProps) {
   const { currentCall, unlocked, unlock, ttsStatus } = useAnnouncement(
     DISPLAY_SETTINGS,
-    { autostart },
+    { autostart, serverCall },
   );
 
   // Echo tersambung sejak awal; payload yang datang sebelum audio dibuka
   // tetap masuk antrean dan diputar setelah tombol ditekan.
-  const realtime = useQueueRealtime({ role: "display" });
+  const realtime = useQueueRealtime({
+    role: "display",
+    acceptAnnouncement,
+    onUpdate: onRealtimeUpdate,
+  });
   const isConnected = realtime === "connected";
+  const isFullScreen = useIsFullScreen();
+  const {
+    autoFullScreen,
+    showAudioReminder,
+    contentPanel,
+    youtubeUrl,
+    videoMuted,
+    videoVolume,
+    videoDuckVolume,
+    displayMode,
+    unitId,
+    unitLabel,
+  } = displayConfig;
+  // Panel kanan: jadwal dokter, playlist YouTube, atau tidak ada (kotak info saja).
+  const showPanel = contentPanel === "doctor_schedule" || (contentPanel === "youtube" && Boolean(youtubeUrl));
+
+  // Full screen hanya bisa diminta dari klik pengguna (aturan browser),
+  // jadi dipicu oleh tombol "Mulai Layar Antrean".
+  const handleStart = () => {
+    if (autoFullScreen) enterFullScreen();
+    void unlock();
+  };
 
   // State untuk jam digital
   const [currentTime, setCurrentTime] = useState<Date | null>(null);
@@ -200,16 +295,18 @@ function QueueBoard({
         <p className="text-slate-500 mb-10">Klinik Taramedic</p>
         <button
           type="button"
-          onClick={() => void unlock()}
+          onClick={handleStart}
           className="bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-5 px-10 rounded-full text-xl shadow-xl transition-transform transform hover:scale-105 flex items-center gap-3"
         >
           <Monitor className="w-6 h-6" />
           Mulai Layar Antrean
         </button>
-        <p className="text-sm text-slate-400 mt-6">
-          *Sistem membutuhkan interaksi pengguna untuk mengaktifkan pemanggilan
-          suara (Audio TTS)
-        </p>
+        {showAudioReminder && (
+          <p className="text-sm text-slate-400 mt-6">
+            *Sistem membutuhkan interaksi pengguna untuk mengaktifkan pemanggilan
+            suara (Audio TTS)
+          </p>
+        )}
       </div>
     );
   }
@@ -276,6 +373,9 @@ function QueueBoard({
             </div>
             <h2 className="text-xl font-medium text-cyan-600 mt-0.5 flex items-center gap-2">
               Klinik Taramedic
+              {unitId !== "all" && (
+                <span className="text-slate-500">· {unitLabel}</span>
+              )}
               {/* Indikator Koneksi Realtime */}
               <span
                 className="relative flex h-3 w-3 ml-2"
@@ -321,7 +421,9 @@ function QueueBoard({
         {/* ================= KONTEN UTAMA ================= */}
         <main className="flex-1 grid grid-cols-12 gap-6 p-6 min-h-0 bg-[#f4f7f9]">
           {/* Kolom Kiri: Antrean (Span 5) */}
-          <div className="col-span-5 flex flex-col gap-6 h-full">
+          <div
+            className={`${showPanel ? "col-span-5" : "col-span-8"} flex flex-col gap-6 h-full`}
+          >
             {/* Card Sedang Dipanggil */}
             <div
               className={`flex-1 bg-gradient-to-br from-cyan-500 via-cyan-600 to-blue-700 rounded-[2rem] p-8 flex flex-col items-center justify-center relative overflow-hidden text-white border-2 transition-all duration-500 ${
@@ -394,83 +496,29 @@ function QueueBoard({
             </div>
           </div>
 
-          {/* Kolom Kanan: Jadwal Dokter & Info (Span 7) */}
-          <div className="col-span-7 flex flex-col gap-6 h-full">
-            {/* Card Jadwal Dokter */}
-            <div className="flex-1 bg-white rounded-[1.5rem] shadow-sm border border-slate-100 p-6 flex flex-col overflow-hidden">
-              <div className="flex items-center gap-3 mb-6 shrink-0">
-                <Calendar className="w-6 h-6 text-cyan-600" />
-                <h3 className="text-lg font-bold text-slate-800 tracking-wide uppercase">
-                  Jadwal Dokter Hari Ini
-                </h3>
-              </div>
+          {/* Kolom Kanan: Panel (jadwal dokter / YouTube) & Info */}
+          <div
+            className={`${showPanel ? "col-span-7" : "col-span-4"} flex flex-col gap-6 h-full`}
+          >
+            {/* Panel kanan: jadwal dokter hari ini atau playlist YouTube */}
+            {contentPanel === "doctor_schedule" && <DoctorSchedulePanel unitId={unitId} />}
+            {contentPanel === "youtube" && youtubeUrl && (
+              <YouTubePanel
+                url={youtubeUrl}
+                muted={videoMuted}
+                volume={videoVolume}
+                duckVolume={videoDuckVolume}
+              />
+            )}
 
-              <div className="flex-1 overflow-auto pr-2">
-                <table className="w-full text-left border-collapse">
-                  <thead className="sticky top-0 bg-white z-10">
-                    <tr className="border-b-2 border-slate-100 text-xs text-slate-500 uppercase tracking-wider">
-                      <th className="pb-4 font-semibold w-1/3">Dokter</th>
-                      <th className="pb-4 font-semibold w-1/4">Spesialis</th>
-                      <th className="pb-4 font-semibold w-1/5 text-center">
-                        Jam Praktik
-                      </th>
-                      <th className="pb-4 font-semibold w-1/5 text-center">
-                        Ruang Poli
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-50">
-                    {doctorSchedule.map((doc) => (
-                      <tr
-                        key={doc.id}
-                        className="hover:bg-slate-50/50 transition-colors"
-                      >
-                        <td className="py-4">
-                          <div className="flex items-center gap-4">
-                            <img
-                              src={doc.img}
-                              alt={doc.name}
-                              className="w-12 h-12 rounded-full shadow-sm border border-slate-100 object-cover shrink-0"
-                            />
-                            <span className="font-bold text-slate-800 text-sm">
-                              {doc.name}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-4">
-                          <span className="text-sm font-medium text-slate-700 bg-slate-100 px-3 py-1 rounded-full">
-                            {doc.specialty}
-                          </span>
-                        </td>
-                        <td className="py-4 text-center">
-                          <span className="text-sm font-bold text-slate-700">
-                            {doc.time}
-                          </span>
-                        </td>
-                        <td className="py-4 text-center">
-                          <span className="text-sm font-bold text-cyan-700 bg-cyan-50 px-4 py-1.5 rounded-full border border-cyan-100">
-                            {doc.room}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="mt-4 pt-4 border-t border-slate-100 flex justify-between items-center text-xs shrink-0">
-                <div className="flex items-center gap-2 text-slate-500">
-                  <Info className="w-4 h-4" />
-                  <span>Jadwal dapat berubah sewaktu-waktu.</span>
-                </div>
-                <span className="text-cyan-600 font-medium">
-                  Layanan profesional untuk kesehatan Anda
-                </span>
-              </div>
-            </div>
-
-            {/* Baris Kotak Informasi Bawah */}
-            <div className="grid grid-cols-5 gap-4 shrink-0">
+            {/* Kotak Informasi: baris di bawah panel, atau satu kolom penuh bila panel disembunyikan */}
+            <div
+              className={
+                showPanel
+                  ? "grid grid-cols-5 gap-4 shrink-0"
+                  : "flex-1 grid grid-rows-5 gap-4 min-h-0"
+              }
+            >
               {infoItems.map((item) => (
                 <InfoBox
                   key={item.title}
@@ -540,6 +588,20 @@ function QueueBoard({
             </div>
           </div>
         </footer>
+
+        {/* Mode Pratinjau: kontrol kecil untuk petugas (tidak tampil di Mode TV) */}
+        {displayMode === "preview" && (
+          <button
+            type="button"
+            onClick={() =>
+              isFullScreen ? void document.exitFullscreen() : enterFullScreen()
+            }
+            className="fixed bottom-24 right-6 z-50 inline-flex items-center gap-2 rounded-full bg-slate-900/80 px-4 py-2 text-xs font-semibold text-white shadow-lg hover:bg-slate-900"
+          >
+            {isFullScreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            {isFullScreen ? "Keluar Full Screen" : "Full Screen"}
+          </button>
+        )}
       </div>
     </>
   );
@@ -556,8 +618,29 @@ export default function Page() {
 function QueueBoardPage() {
   const searchParams = useSearchParams();
   const autostart = searchParams.get("autostart") === "1";
+  const requestedUnit = searchParams.get("unit") ?? "all";
+  const displayConfig = useDisplayConfig(searchParams.get("unit"));
+  const { board, refresh } = useDisplayBoard(requestedUnit);
+  // Unit yang sudah divalidasi server; sebelum termuat pakai unit di URL.
+  const unitId = board?.unitId ?? requestedUnit;
 
-  return <QueueBoard autostart={autostart} />;
+  // Layar unit hanya menyuarakan panggilan dari loket unit tersebut.
+  const acceptAnnouncement = useCallback(
+    (announcement: RawAnnouncementPayload) =>
+      unitId === "all" || announcement.unit_id === unitId,
+    [unitId],
+  );
+
+  return (
+    <QueueBoard
+      autostart={autostart}
+      displayConfig={displayConfig}
+      serverCall={board?.current ?? null}
+      nextQueues={board?.next_queues}
+      acceptAnnouncement={acceptAnnouncement}
+      onRealtimeUpdate={refresh}
+    />
+  );
 }
 
 // Sub-komponen untuk Kotak Antrean Berikutnya

@@ -18,6 +18,8 @@ interface UseQueueRealtimeOptions {
     onUpdate?: () => void;
     channel?: string;
     event?: string;
+    /** Saring pengumuman yang boleh disuarakan layar ini (mis. hanya unit layar). */
+    acceptAnnouncement?: (announcement: RawAnnouncementPayload) => boolean;
 }
 
 export const useQueueRealtime = ({
@@ -25,11 +27,14 @@ export const useQueueRealtime = ({
     onUpdate,
     channel = 'display-board',
     event = '.display.updated',
+    acceptAnnouncement,
 }: UseQueueRealtimeOptions = {}): RealtimeStatus => {
     const [status, setStatus] = useState<RealtimeStatus>(realtimeStatus);
     const onUpdateRef = useRef(onUpdate);
+    const acceptRef = useRef(acceptAnnouncement);
 
     onUpdateRef.current = onUpdate;
+    acceptRef.current = acceptAnnouncement;
 
     useEffect(() => subscribeRealtimeStatus(setStatus), []);
 
@@ -43,7 +48,11 @@ export const useQueueRealtime = ({
         const subscription = echo.channel(channel).listen(event, (payload: DisplayUpdatedPayload) => {
             const announcement = payload?.announcement;
 
-            if (announcement?.message && role === 'display') {
+            if (
+                announcement?.message
+                && role === 'display'
+                && (acceptRef.current?.(announcement) ?? true)
+            ) {
                 enqueueAnnouncement(announcement, { display: true });
             }
 

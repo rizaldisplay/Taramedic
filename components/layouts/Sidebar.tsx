@@ -206,9 +206,10 @@ const MENU_SECTIONS: NavSection[] = [
         icon: Tablets,
         label: "Master Data Farmasi",
         subItems: [
-          { label: "Produk Obat / KFA", href: "/masterdata/farmasi/produk-obat-kfa" },
-          { label: "Tarif Obat", href: "/masterdata/farmasi/tarif-obat" },
-          { label: "Formularium & Restriksi", href: "/master-data-formularium-restriksi " },
+          { label: "Produk Obat / KFA", href: "/master-data-obat-kfa" },
+          { label: "Produsen", href: "/master-data-produsen" },
+          { label: "Tarif Obat", href: "/master-data-tarif-obat" },
+          { label: "Formularium & Restriksi", href: "/master-data-formularium-restriksi" },
           { label: "Racikan", href: "/master-data-racikan" },
           { label: "Obat Khusus", href: "/master-data-obat-khusus" },
           { label: "Referensi Farmasi", href: "/master-data-referensi-farmasi" },

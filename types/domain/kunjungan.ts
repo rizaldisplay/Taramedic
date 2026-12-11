@@ -1,4 +1,3 @@
-// src/types/domain/kunjungan.ts
 
 interface Opsi {
   id: number;
@@ -7,6 +6,11 @@ interface Opsi {
 
 interface DokterOpsi extends Opsi {
   poliId: number;
+}
+
+/** Lokasi pelayanan; poliId null = dipakai semua poli */
+interface LokasiOpsi extends Opsi {
+  poliId: number | null;
 }
 
 /** Response GET /registration/options */
@@ -18,8 +22,9 @@ interface VisitOptions {
   penjamin: string[];
   jenisPembayaran: string[];
   prioritas: string[];
+  /** Master Loket aktif bertipe Ruang Pendaftaran (id = counter antrean) */
   loket: Opsi[];
-  lokasi: Opsi[];
+  lokasi: LokasiOpsi[];
   petugas: { id: number | null; nama: string };
 }
 
@@ -62,6 +67,7 @@ interface VisitRejectValue {
 export type {
   Opsi,
   DokterOpsi,
+  LokasiOpsi,
   VisitOptions,
   VisitForm,
   VisitFormErrors,

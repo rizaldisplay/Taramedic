@@ -1,0 +1,72 @@
+'use client';
+
+import React from 'react';
+import { Tv } from 'lucide-react';
+
+/** Halaman layar TV antrean (publik, realtime via Reverb). */
+export const QUEUE_DISPLAY_PATH = '/kiosq-antrian';
+
+interface HeaderProps {
+  title?: string;
+  subtitle?: string;
+  description?: string;
+  actionButtonText?: string;
+  historyButtonText?: string;
+  onActionClick?: () => void;
+  onHistoryClick?: () => void;
+}
+
+export const Header: React.FC<HeaderProps> = ({
+  title = 'Layar Antrean',
+  subtitle = '',
+  description = 'Atur tampilan monitor per unit layanan. Perubahan hanya berlaku pada unit yang dipilih.',
+  actionButtonText,
+  historyButtonText = 'Buka layar antrean',
+  onActionClick,
+  onHistoryClick,
+}) => {
+  const buttonLabel = actionButtonText ?? historyButtonText;
+
+  const handleClick = () => {
+    if (onActionClick) return onActionClick();
+    if (onHistoryClick) return onHistoryClick();
+    window.open(QUEUE_DISPLAY_PATH, '_blank', 'noopener,noreferrer');
+  };
+
+  return (
+    <header className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-1 font-sans">
+      {/* Kiri: Judul & Deskripsi Halaman */}
+      <div className="flex flex-col gap-1">
+        <h1 className="text-xl md:text-2xl font-extrabold text-[#0f3d56] tracking-tight leading-tight">
+          {title}
+        </h1>
+
+        <div className="flex flex-wrap items-center text-xs text-slate-400">
+          {subtitle && (
+            <>
+              <span className="font-semibold text-slate-600">{subtitle}</span>
+              <span className="mx-2 text-slate-300">&bull;</span>
+            </>
+          )}
+          <span>{description}</span>
+        </div>
+      </div>
+
+      {/* Kanan: Tombol Aksi Utama */}
+      {buttonLabel && (
+        <div className="flex items-center shrink-0 self-start sm:self-center">
+          <button
+            type="button"
+            onClick={handleClick}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-[#0077b6] hover:bg-[#00669e] active:bg-[#005787] rounded-lg transition-colors shadow-[0_1px_2px_rgba(15,23,42,0.06)] cursor-pointer shrink-0"
+          >
+            <Tv className="w-3.5 h-3.5 text-white shrink-0" />
+            <span>{buttonLabel}</span>
+          </button>
+        </div>
+      )}
+    </header>
+  );
+};
+
+export default Header;

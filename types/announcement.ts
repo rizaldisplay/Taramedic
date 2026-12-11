@@ -40,6 +40,8 @@ export interface RawAnnouncementPayload {
     callId?: number | string | null;
     called_at?: string;
     calledAt?: string;
+    /** Unit layar monitor pemilik loket, mis. "poli-3"; null = loket tanpa unit. */
+    unit_id?: string | null;
 }
 
 export interface Announcement {

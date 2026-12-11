@@ -8,6 +8,7 @@ import { enableDisplayMediaSound } from '@/lib/announcement/display-media';
 import {
     isAnnouncementQueueActive,
     markDisplayAudioUnlocked,
+    pruneStaleAnnouncements,
     restoreDisplayAudioUnlockState,
     scheduleAnnouncementQueue,
     subscribeAnnouncementQueue,
@@ -131,6 +132,7 @@ export const useAnnouncementQueue = ({
             ttsWarmPromise,
         ]);
 
+        pruneStaleAnnouncements();
         scheduleAnnouncementQueue();
     }, []);
 

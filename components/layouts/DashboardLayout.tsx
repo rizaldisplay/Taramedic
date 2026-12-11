@@ -7,10 +7,18 @@ import { usePathname } from 'next/navigation';
 import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
 import { hideNotification } from '@/features/notification/notificationSlice';
+import { fetchCurrentUser } from '@/features/auth/authSlice';
+import type { AppDispatch } from '@/store';
 import Notification from '@/components/ui/Notification'; // Sesuaikan path
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
-  const dispatch = useDispatch();
+  const dispatch = useDispatch<AppDispatch>();
+  const perluProfil = useSelector((s: RootState) => s.auth.isAuthenticated && !s.auth.user);
+
+  // Setelah refresh, `auth.user` kosong (hanya token di cookie): muat ulang profil & peran.
+  useEffect(() => {
+    if (perluProfil) void dispatch(fetchCurrentUser());
+  }, [perluProfil, dispatch]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const pathname = usePathname();
 

@@ -1,4 +1,3 @@
-// Lokasi: src/types/domain/tarifObat.ts
 // Master data Farmasi · Tarif Obat: tarif internal per obat, penjamin, satuan, dan masa berlaku.
 // Tarif ini untuk invoice internal, bukan nilai klaim BPJS/asuransi.
 

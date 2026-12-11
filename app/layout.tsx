@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
 import { Providers } from './providers';
+import { PUBLIC_DISPLAY_ROUTES } from '@/lib/public-routes';
 import './globals.css';
 
 const inter = Inter({ subsets: ['latin'] });
@@ -22,9 +23,13 @@ export default function RootLayout({
           dangerouslySetInnerHTML={{
             __html: `
               try {
+                const path = window.location.pathname;
+                const isPublic = ${JSON.stringify(PUBLIC_DISPLAY_ROUTES)}.some(
+                  (r) => path === r || path.startsWith(r + '/')
+                );
                 const theme = localStorage.getItem('theme');
                 const systemPrefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-                if (theme === 'dark' || (!theme && systemPrefersDark)) {
+                if (!isPublic && (theme === 'dark' || (!theme && systemPrefersDark))) {
                   document.documentElement.classList.add('dark');
                 } else {
                   document.documentElement.classList.remove('dark');

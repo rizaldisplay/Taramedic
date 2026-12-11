@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
 import { useAppDispatch } from '@/store/hooks';
-import { fetchHistory, openHistory } from '@/features/masterdata/master-sdmk/slices/sdmkSlice';
+import { fetchHistory, openHistory } from '@/features/data-master/umum/master-sdmk/slices/sdmkSlice';
 
 interface HeaderProps {
   title?: string;

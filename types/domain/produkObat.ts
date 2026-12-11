@@ -1,4 +1,3 @@
-// Lokasi: src/types/domain/produkObat.ts
 // Master data Farmasi · Produk Obat / snapshot KFA (Kamus Farmasi dan Alat Kesehatan).
 
 export type StatusProduk = 'Aktif' | 'Nonaktif';

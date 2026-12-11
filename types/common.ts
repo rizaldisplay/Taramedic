@@ -1,7 +1,8 @@
 export type JenisKelamin = 'L' | 'P';
-export type StatusAntrean = 'Menunggu' | 'Di Panggil' | 'Terlewati' | 'Hadir';
+// Sama dengan QueueTicketStatus::label() di backend.
+export type StatusAntrean = 'Menunggu' | 'Dipanggil' | 'Sedang Dilayani' | 'Selesai' | 'Terlewati' | 'Tidak Hadir';
 export type StatusPasien = 'Baru' | 'Lama';
-export type JenisPenjamin = 'BPJS' | 'Umum' | 'Asuransi Lain';
+export type JenisPenjamin = 'BPJS' | 'Umum' | 'Asuransi' | 'Asuransi Lain';
 export type PrioritasPelayanan = 'Normal' | 'Darurat' | 'Prioritas';
 export type JenisIdentitas = 'NIK' | 'Tanpa NIK' | 'WNA';
 export type PrinterStatus = 'idle' | 'pairing' | 'connecting' | 'connected' | 'error';

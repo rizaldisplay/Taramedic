@@ -1,6 +1,5 @@
 // ----------------------------------------------------------------------
 // Type domain SDMK (Sumber Daya Manusia Kesehatan)
-// Lokasi: src/types/domain/sdmk.ts
 // Tanggal di backend: YYYY-MM-DD. Tanggal di form: DD-MM-YYYY.
 // Kode wilayah (provinsi..desa) berisi KODE Kemendagri dari Wilayah.id.
 // ----------------------------------------------------------------------

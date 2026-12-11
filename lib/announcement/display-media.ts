@@ -20,11 +20,73 @@ interface RegisteredMedia extends Required<DisplayMediaOptions> {
     autoMuted: boolean;
 }
 
+interface RegisteredFrame extends Required<DisplayMediaOptions> {
+    element: HTMLIFrameElement;
+}
+
 const globalState = globalThis as typeof globalThis & {
     __displayMediaRegistry?: Set<RegisteredMedia>;
+    __displayFrameRegistry?: Set<RegisteredFrame>;
+    __displayFramesDucked?: boolean;
 };
 
 const registry: Set<RegisteredMedia> = (globalState.__displayMediaRegistry ??= new Set());
+
+/**
+ * Iframe YouTube (playlist layar TV). Volumenya diatur lewat YouTube IFrame API
+ * (`postMessage` + `enablejsapi=1`), sama seperti `postVideoCommand` di NAVA.
+ */
+const frames: Set<RegisteredFrame> = (globalState.__displayFrameRegistry ??= new Set());
+
+const framesDucked = (): boolean => globalState.__displayFramesDucked === true;
+
+const postFrameCommand = (iframe: HTMLIFrameElement, func: string, args: unknown[] = []): void => {
+    try {
+        const targetOrigin = new URL(iframe.src, window.location.href).origin;
+        iframe.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args }), targetOrigin);
+    } catch {
+        // Sumber iframe tidak valid / belum siap.
+    }
+};
+
+/** Terapkan volume sesuai keadaan sekarang (normal / sedang ada panggilan). */
+const syncDisplayFrame = (entry: RegisteredFrame, { play = false } = {}): void => {
+    if (entry.preferMuted) {
+        postFrameCommand(entry.element, 'mute');
+    } else {
+        postFrameCommand(entry.element, 'setVolume', [framesDucked() ? entry.duckVolume : entry.normalVolume]);
+        postFrameCommand(entry.element, 'unMute');
+    }
+
+    if (play) {
+        postFrameCommand(entry.element, 'playVideo');
+    }
+};
+
+/**
+ * Daftarkan iframe YouTube agar ikut dikecilkan saat pengumuman. Kembalikan
+ * `{ sync, unregister }`; `sync` dipanggil setelah iframe selesai dimuat.
+ */
+export const registerDisplayFrame = (
+    element: HTMLIFrameElement,
+    options: DisplayMediaOptions = {},
+): { sync: () => void; unregister: () => void } => {
+    const entry: RegisteredFrame = {
+        element,
+        preferMuted: options.preferMuted ?? false,
+        normalVolume: clampVolume(options.normalVolume ?? 25, 25),
+        duckVolume: clampVolume(options.duckVolume ?? 4, 4),
+    };
+
+    frames.add(entry);
+
+    return {
+        sync: () => syncDisplayFrame(entry, { play: true }),
+        unregister: () => {
+            frames.delete(entry);
+        },
+    };
+};
 
 const clampVolume = (value: number, fallback: number): number => {
     const numericValue = Number(value);
@@ -78,6 +140,13 @@ const fadeVolume = (media: HTMLMediaElement, targetVolume: number, durationMs: n
 export const duckDisplayMedia = async (): Promise<void> => {
     const fades: Promise<void>[] = [];
 
+    globalState.__displayFramesDucked = true;
+    frames.forEach((entry) => {
+        if (! entry.preferMuted) {
+            postFrameCommand(entry.element, 'setVolume', [entry.duckVolume]);
+        }
+    });
+
     registry.forEach((entry) => {
         if (entry.ducked || entry.preferMuted) {
             return;
@@ -103,6 +172,9 @@ export const duckDisplayMedia = async (): Promise<void> => {
 export const restoreDisplayMedia = async (): Promise<void> => {
     const fades: Promise<void>[] = [];
 
+    globalState.__displayFramesDucked = false;
+    frames.forEach((entry) => syncDisplayFrame(entry));
+
     registry.forEach((entry) => {
         if (! entry.ducked) {
             return;
@@ -127,6 +199,8 @@ export const restoreDisplayMedia = async (): Promise<void> => {
 
 /** Dipanggil saat pengguna menekan tombol "Aktifkan suara". */
 export const enableDisplayMediaSound = async (): Promise<boolean> => {
+    frames.forEach((entry) => syncDisplayFrame(entry, { play: true }));
+
     const results = await Promise.all(
         [...registry].map(async (entry) => {
             if (entry.preferMuted) {

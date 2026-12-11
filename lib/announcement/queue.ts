@@ -12,6 +12,8 @@ import type {
 const MAX_REMEMBERED_CALLS = 200;
 const QUEUE_DEBOUNCE_MS = 260;
 const GAP_BETWEEN_ANNOUNCEMENTS_MS = 800;
+/** Panggilan yang menunggu lebih lama dari ini saat audio dibuka tidak lagi disuarakan. */
+const STALE_ANNOUNCEMENT_MS = 2 * 60_000;
 
 interface QueueState {
     items: QueuedAnnouncement[];
@@ -129,7 +131,13 @@ const processAnnouncementQueue = async (): Promise<void> => {
                 emit({ type: 'announcement-started', announcement });
             }
 
-            await playAnnouncementAudio(announcement, settings);
+            try {
+                await playAnnouncementAudio(announcement, settings);
+            } catch (error) {
+                // Satu panggilan gagal disuarakan (TTS offline & online sama-sama
+                // gagal) tidak boleh menghentikan antrean untuk panggilan berikutnya.
+                console.error(`[Queue] Gagal menyuarakan ${announcement.ticket_number}`, error);
+            }
 
             if (state.items.length > 0) {
                 await wait(GAP_BETWEEN_ANNOUNCEMENTS_MS);
@@ -205,24 +213,52 @@ export const enqueueAnnouncement = (
     }
 };
 
+/**
+ * Buang panggilan lama yang menumpuk selama layar belum diaktifkan, supaya
+ * setelah tombol "Mulai" ditekan TV tidak membacakan puluhan nomor basi.
+ * Panggilan tanpa `called_at` dibiarkan.
+ */
+export const pruneStaleAnnouncements = (maxAgeMs = STALE_ANNOUNCEMENT_MS): void => {
+    const now = Date.now();
+
+    state.items = state.items.filter((item) => {
+        const calledAt = item.called_at ? Date.parse(String(item.called_at)) : Number.NaN;
+
+        return Number.isNaN(calledAt) || now - calledAt <= maxAgeMs;
+    });
+
+    // Sisakan paling banyak panggilan terakhir per loket agar tidak berderet.
+    const latestPerCounter = new Map<string, QueuedAnnouncement>();
+    state.items.forEach((item) => {
+        if (item.display) latestPerCounter.set(item.counter_name || item.counter_code || '', item);
+    });
+    state.items = state.items.filter((item) => ! item.display || latestPerCounter.get(item.counter_name || item.counter_code || '') === item);
+
+    if (state.items.length === 0 && ! state.processing) {
+        state.active = false;
+        emit({ type: 'queue-idle' });
+    }
+};
+
 export const markDisplayAudioUnlocked = (): void => {
     state.audioUnlocked = true;
-
-    if (typeof window !== 'undefined') {
-        window.sessionStorage.setItem('display-audio-unlocked', '1');
-    }
 
     emit({ type: 'audio-unlocked' });
 };
 
+/**
+ * Browser hanya mengizinkan audio setelah ada klik PADA HALAMAN INI. Dulu status
+ * "sudah dibuka" dipulihkan dari sessionStorage, sehingga setelah TV di-refresh
+ * layar langsung tampil tanpa tombol Mulai tetapi suaranya diblokir browser
+ * (senyap). Sekarang hanya `?autostart=1` (browser kiosk dengan autoplay diizinkan)
+ * yang melewati tombol Mulai.
+ */
 export const restoreDisplayAudioUnlockState = (autostart = false): boolean => {
     if (typeof window === 'undefined') {
         return false;
     }
 
-    state.audioUnlocked = autostart
-        || state.audioUnlocked
-        || window.sessionStorage.getItem('display-audio-unlocked') === '1';
+    state.audioUnlocked = autostart || state.audioUnlocked;
 
     return state.audioUnlocked;
 };

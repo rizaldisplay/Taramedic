@@ -1,4 +1,3 @@
-// Loket: src/types/domain/loketCounter.ts
 // Master data Loket / Counter pelayanan (pendaftaran, poli, farmasi, kasir).
 
 export type TipeLoket = 'Ruang Pendaftaran' | 'Ruang Poli' | 'Ruang Farmasi' | 'Ruang Kasir';
@@ -10,6 +9,8 @@ export interface LoketForm {
   tipe: TipeLoket | '';
   deskripsi: string;
   status: StatusLoket;
+  /** ID poli pemilik loket sebagai string ('' = tanpa unit) — menentukan layar monitor unit. */
+  poliId: string;
 }
 
 export type LoketErrors = Partial<Record<keyof LoketForm, string>>;
@@ -21,6 +22,8 @@ export interface LoketItem {
   tipe: TipeLoket;
   deskripsi: string | null;
   status: StatusLoket;
+  poliId: number | null;
+  poliNama: string | null;
 }
 
 export interface LoketListResponse {
@@ -31,4 +34,6 @@ export interface LoketListResponse {
 
 export interface LoketOptions {
   tipe: { value: TipeLoket; label: string }[];
+  /** Poli aktif untuk pilihan "Unit / Poli". */
+  poli: { value: number; label: string }[];
 }

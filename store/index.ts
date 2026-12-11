@@ -1,17 +1,19 @@
 import { configureStore } from '@reduxjs/toolkit';
 import authReducer from '@/features/auth/authSlice';
-import queueaReducer from '@/features/administrasi/pendaftaran-rajal/slices/queueSlice';
-import patientReducer from '@/features/administrasi/pendaftaran-rajal/slices/patientSlice';
-import kioskReducer from '@/features/kiosq/slice/kioskSlice';
+import queueaReducer from '@/features/pelayanan-pasien/administrasi/pendaftaran-rajal/slices/queueSlice';
+import patientReducer from '@/features/pelayanan-pasien/administrasi/pendaftaran-rajal/slices/patientSlice';
+import kioskReducer from '@/features/pelayanan-pasien/antrean-publik/mesin-antrean/slices/kioskSlice';
 import notificationReducer from '@/features/notification/notificationSlice';
-import registrasiPasienReducer from '@/features/administrasi/pendaftaran-rajal/slices/registrationSlice';
-import visitReducer from '@/features/administrasi/pendaftaran-rajal/slices/visitSlice';
-import sdmkReducer from '@/features/masterdata/master-sdmk/slices/sdmkSlice';
-import unitPoliReducer from '@/features/masterdata/master-organisasi/unit-poli/slices/unitPoliSlice';
-import LokasiPelayananReducer from '@/features/masterdata/master-organisasi/lokasi-pelayanan/slices/lokasiPelayananSlice';
-import LoketCounterReducer from '@/features/masterdata/master-organisasi/loket-counter/slices/loketCounterSclice';
-import ProdukObatReducer from '@/features/masterdata/master-farmasi/produk-obat/slices/produkObatSlice';
-import TarifObatReducer from '@/features/masterdata/master-farmasi/tarif-obat/slices/tarifObatSlice';
+import registrasiPasienReducer from '@/features/pelayanan-pasien/administrasi/pendaftaran-rajal/slices/registrationSlice';
+import visitReducer from '@/features/pelayanan-pasien/administrasi/pendaftaran-rajal/slices/visitSlice';
+import appointmentReducer from '@/features/pelayanan-pasien/administrasi/penjadwalan-kunjungan/slices/appointmentSlice';
+import referralReducer from '@/features/pelayanan-pasien/administrasi/rujukan-pasien/slices/referralSlice';
+import sdmkReducer from '@/features/data-master/umum/master-sdmk/slices/sdmkSlice';
+import unitPoliReducer from '@/features/data-master/umum/master-organisasi/unit-poli/slices/unitPoliSlice';
+import LokasiPelayananReducer from '@/features/data-master/umum/master-organisasi/lokasi-pelayanan/slices/lokasiPelayananSlice';
+import LoketCounterReducer from '@/features/data-master/umum/master-organisasi/loket-counter/slices/loketCounterSlice';
+import ProdukObatReducer from '@/features/data-master/umum/master-farmasi/produk-obat/slices/produkObatSlice';
+import TarifObatReducer from '@/features/data-master/umum/master-farmasi/tarif-obat/slices/tarifObatSlice';
 // Import slice fitur lain di sini jika ada:
 // import rekamMedisReducer from '@/features/rekam-medis/rekamMedisSlice';
 
@@ -25,6 +27,8 @@ export const makeStore = () => {
       notification: notificationReducer,
       registration: registrasiPasienReducer,
       visit: visitReducer,
+      appointment: appointmentReducer,
+      referral: referralReducer,
       sdmk: sdmkReducer,
       unitPoli: unitPoliReducer,
       lokasiPelayanan: LokasiPelayananReducer,

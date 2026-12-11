@@ -100,6 +100,22 @@ export const verifyOtp = createAsyncThunk(
   }
 );
 
+/**
+ * Profil pengguna yang sedang login. Setelah refresh halaman hanya token (cookie) yang
+ * tersisa, jadi `user` (termasuk peran) dimuat ulang dari GET /auth/me.
+ */
+export const fetchCurrentUser = createAsyncThunk<User, void, { rejectValue: string }>(
+  'auth/fetchCurrentUser',
+  async (_, { rejectWithValue }) => {
+    try {
+      const { data } = await api.get<{ status: boolean; data: User }>('/auth/me');
+      return data.data;
+    } catch {
+      return rejectWithValue('Gagal memuat profil pengguna.');
+    }
+  }
+);
+
 export const logoutUser = createAsyncThunk(
   'auth/logoutUser',
   async (_, { getState, dispatch }) => {
@@ -194,6 +210,11 @@ const authSlice = createSlice({
       .addCase(verifyOtp.rejected, (state, action) => {
         state.loading = false;
         state.error = action.payload as string;
+      })
+
+      // --- Muat ulang profil setelah refresh ---
+      .addCase(fetchCurrentUser.fulfilled, (state, action: PayloadAction<User>) => {
+        state.user = action.payload;
       });
   },
 });

@@ -16,6 +16,8 @@ import type { OfflineTtsStatusSnapshot } from '@/types/tts';
 interface UseAnnouncementOptions {
     /** ?autostart=1 untuk kiosk yang menyala sendiri tanpa ada yang mengklik. */
     autostart?: boolean;
+    /** Panggilan terakhir dari server — ditampilkan saat layar baru dibuka (tidak disuarakan). */
+    serverCall?: RawAnnouncementPayload | null;
 }
 
 interface UseAnnouncementResult {
@@ -35,11 +37,11 @@ interface UseAnnouncementResult {
  */
 export const useAnnouncement = (
     settings: Partial<Record<keyof AnnouncementSettings, unknown>>,
-    { autostart = false }: UseAnnouncementOptions = {},
+    { autostart = false, serverCall = null }: UseAnnouncementOptions = {},
 ): UseAnnouncementResult => {
     useAnnouncementSettings(settings);
 
-    const { currentCall, unlocked, queueActive, unlock } = useAnnouncementQueue({ autostart });
+    const { currentCall, unlocked, queueActive, unlock } = useAnnouncementQueue({ autostart, serverCall });
     const ttsStatus = useOfflineTtsStatus();
 
     // Referensinya stabil, jadi aman dipakai di dependency array useEffect.

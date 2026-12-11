@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { PUBLIC_DISPLAY_ROUTES } from '@/lib/public-routes';
 
 // Route yang boleh diakses tanpa login (halaman auth + layar publik/kiosk).
 const AUTH_ROUTES = ['/login', '/verify-otp'];
-const PUBLIC_ROUTES = ['/', '/kiosq-antrian', '/kiosq-pendaftaran', '/queue', '/realtime'];
+const PUBLIC_ROUTES = ['/', ...PUBLIC_DISPLAY_ROUTES];
 
 const matches = (pathname: string, routes: string[]) =>
   routes.some((route) =>

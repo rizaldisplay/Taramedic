@@ -1,4 +1,3 @@
-// Lokasi: src/types/domain/unitPoli.ts
 // Master data Unit & Poli (scope layanan dan filter antrean).
 
 export type JenisUnit = 'Poli' | 'Penunjang' | 'Rawat Inap' | 'Administrasi' | 'Lainnya';
