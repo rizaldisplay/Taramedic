@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bluetooth,
@@ -13,6 +13,9 @@ import {
   Usb,
   Wifi,
 } from 'lucide-react';
+import { useReceiptPrinter, type PrinterPreferences } from '@/hooks/useReceiptPrinter';
+import { useIdentitasKlinik } from '@/lib/printer/institution';
+import type { PrinterTransportType } from '@/types/printer';
 
 export type PrintMethodKey = 'browser' | 'webusb' | 'ble';
 export type PaperWidthKey = '58mm' | '80mm';
@@ -25,7 +28,6 @@ export interface PrinterTerminalSettings {
   productId: string;
   bleServiceUuid: string;
   bleCharacteristicUuid: string;
-  connectedDeviceName: string | null;
 }
 
 const DEFAULT_PRINTER_SETTINGS: PrinterTerminalSettings = {
@@ -36,7 +38,6 @@ const DEFAULT_PRINTER_SETTINGS: PrinterTerminalSettings = {
   productId: '0289',
   bleServiceUuid: '000018f0-0000-1000-8000-00805f9b34fb',
   bleCharacteristicUuid: '00002af1-0000-1000-8000-00805f9b34fb',
-  connectedDeviceName: null,
 };
 
 const PRINT_METHODS: Array<{
@@ -65,27 +66,118 @@ const PRINT_METHODS: Array<{
   },
 ];
 
+/** Metode di UI <-> jalur koneksi di hook printer (dipakai juga oleh mesin antrean). */
+const KE_TRANSPORT: Record<PrintMethodKey, PrinterTransportType> = {
+  browser: 'browser',
+  webusb: 'usb',
+  ble: 'bluetooth',
+};
+const DARI_TRANSPORT: Record<PrinterTransportType, PrintMethodKey> = {
+  browser: 'browser',
+  usb: 'webusb',
+  bluetooth: 'ble',
+};
+
+const HEX_ID = /^(0x)?[0-9a-f]{1,4}$/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const dariPreferensi = (p: PrinterPreferences): PrinterTerminalSettings => ({
+  method: DARI_TRANSPORT[p.transport],
+  paperWidth: p.paperWidth === 80 ? '80mm' : '58mm',
+  autoCut: p.autoCut,
+  vendorId: p.usbVendorId || DEFAULT_PRINTER_SETTINGS.vendorId,
+  productId: p.usbProductId || DEFAULT_PRINTER_SETTINGS.productId,
+  bleServiceUuid: p.bleServiceUuid,
+  bleCharacteristicUuid: p.bleCharacteristicUuid,
+});
+
+const kePreferensi = (s: PrinterTerminalSettings): PrinterPreferences => ({
+  transport: KE_TRANSPORT[s.method],
+  paperWidth: s.paperWidth === '80mm' ? 80 : 58,
+  autoCut: s.autoCut,
+  usbVendorId: s.vendorId.trim(),
+  usbProductId: s.productId.trim(),
+  bleServiceUuid: s.bleServiceUuid.trim().toLowerCase(),
+  bleCharacteristicUuid: s.bleCharacteristicUuid.trim().toLowerCase(),
+});
+
+/** Pesan kesalahan isian identitas perangkat, atau null bila valid. */
+function validasi(s: PrinterTerminalSettings): string | null {
+  if (s.method === 'webusb') {
+    for (const [nama, nilai] of [
+      ['Vendor ID', s.vendorId],
+      ['Product ID', s.productId],
+    ] as const) {
+      const v = nilai.trim();
+      if (!v) return `${nama} wajib diisi.`;
+      if (!HEX_ID.test(v) || parseInt(v.replace(/^0x/i, ''), 16) === 0) {
+        return `${nama} harus heksadesimal 1–4 digit (mis. 28E9 atau 0x28E9).`;
+      }
+    }
+  }
+  if (s.method === 'ble') {
+    if (!UUID.test(s.bleServiceUuid.trim())) {
+      return 'GATT Service UUID harus berformat UUID lengkap (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).';
+    }
+    const ch = s.bleCharacteristicUuid.trim();
+    if (ch && !UUID.test(ch)) {
+      return 'Write Characteristic UUID harus berformat UUID lengkap, atau kosongkan untuk dicari otomatis.';
+    }
+  }
+  return null;
+}
+
+const TIDAK_DIDUKUNG: Record<PrintMethodKey, { title: string; subtitle: string }> = {
+  browser: {
+    title: 'Dialog cetak tidak tersedia',
+    subtitle: 'Browser ini tidak menyediakan dialog cetak.',
+  },
+  webusb: {
+    title: 'WebUSB tidak tersedia pada browser ini',
+    subtitle: 'Gunakan Chrome atau Edge melalui HTTPS, atau pilih mode Dialog browser.',
+  },
+  ble: {
+    title: 'Web Bluetooth tidak tersedia pada browser ini',
+    subtitle: 'Gunakan Chrome atau Edge melalui HTTPS, atau pilih mode lain.',
+  },
+};
+
+/**
+ * Pengaturan printer untuk terminal (browser) ini. Disimpan di localStorage yang sama dengan
+ * mesin antrean, jadi metode, kertas, dan printer yang dipasangkan di sini langsung dipakai
+ * saat mencetak tiket. Izin WebUSB/Bluetooth memang hanya berlaku per browser.
+ */
 export default function PengaturanPrinterTerminal({
-  initialSettings = DEFAULT_PRINTER_SETTINGS,
   onSaveSettings,
-  onConnectPrinter,
-  onTestPrint,
 }: {
-  initialSettings?: PrinterTerminalSettings;
   onSaveSettings?: (settings: PrinterTerminalSettings) => void;
-  onConnectPrinter?: (
-    settings: PrinterTerminalSettings,
-  ) => Promise<string | null> | string | null;
-  onTestPrint?: (settings: PrinterTerminalSettings) => void;
 }) {
+  const identitasKlinik = useIdentitasKlinik();
+  const printer = useReceiptPrinter(identitasKlinik);
   const [settings, setSettings] =
-    useState<PrinterTerminalSettings>(initialSettings);
+    useState<PrinterTerminalSettings>(DEFAULT_PRINTER_SETTINGS);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isTestingPrint, setIsTestingPrint] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<{
-    type: 'success' | 'info';
+    type: 'success' | 'info' | 'error';
     message: string;
   } | null>(null);
+
+  // Isi form dari preferensi tersimpan setelah dimuat dari localStorage (sekali).
+  const [termuat, setTermuat] = useState(false);
+  useEffect(() => {
+    if (!printer.ready || termuat) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sinkron sekali dari localStorage
+    setSettings(dariPreferensi(printer.preferences));
+    setTermuat(true);
+  }, [printer.ready, printer.preferences, termuat]);
+
+  // Kesalahan dari printer (izin ditolak, perangkat hilang, dll.) ditampilkan apa adanya.
+  useEffect(() => {
+    if (!printer.lastError) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- meneruskan status hook ke notifikasi
+    setFeedbackNotice({ type: 'error', message: printer.lastError });
+  }, [printer.lastError]);
 
   const selectedMethodMeta = useMemo(
     () =>
@@ -93,10 +185,19 @@ export default function PengaturanPrinterTerminal({
     [settings.method],
   );
 
+  const transportDraf = KE_TRANSPORT[settings.method];
+  // Perangkat/status hanya relevan bila metode di form sama dengan metode yang aktif di terminal.
+  const metodeAktif = printer.transport === transportDraf;
+  const didukung = !printer.ready || printer.supportedTransports[transportDraf];
+  const connectedDeviceName =
+    metodeAktif && printer.isPaired ? printer.deviceName : null;
   const isConnected =
-    settings.method === 'browser' || Boolean(settings.connectedDeviceName);
+    settings.method === 'browser'
+      ? didukung
+      : metodeAktif && printer.isConnected;
 
   const readinessBanner = useMemo(() => {
+    if (!didukung) return TIDAK_DIDUKUNG[settings.method];
     if (settings.method === 'browser') {
       return {
         title: 'Dialog cetak sistem siap digunakan',
@@ -113,15 +214,10 @@ export default function PengaturanPrinterTerminal({
       title: 'Perangkat langsung siap digunakan',
       subtitle: 'WebUSB tersedia pada browser ini.',
     };
-  }, [settings.method]);
+  }, [settings.method, didukung]);
 
   const handleMethodChange = (nextMethod: PrintMethodKey) => {
-    setSettings((prev) => ({
-      ...prev,
-      method: nextMethod,
-      connectedDeviceName:
-        nextMethod === prev.method ? prev.connectedDeviceName : null,
-    }));
+    setSettings((prev) => ({ ...prev, method: nextMethod }));
     setFeedbackNotice(null);
   };
 
@@ -134,115 +230,95 @@ export default function PengaturanPrinterTerminal({
       return;
     }
 
+    if (!didukung) {
+      setFeedbackNotice({ type: 'error', message: TIDAK_DIDUKUNG[settings.method].subtitle });
+      return;
+    }
+
+    const salah = validasi(settings);
+    if (salah) {
+      setFeedbackNotice({ type: 'error', message: salah });
+      return;
+    }
+
     setIsConnecting(true);
     setFeedbackNotice(null);
 
     try {
-      if (onConnectPrinter) {
-        const deviceName = await onConnectPrinter(settings);
-        if (deviceName) {
-          setSettings((prev) => ({ ...prev, connectedDeviceName: deviceName }));
-          setFeedbackNotice({
-            type: 'success',
-            message: `Terhubung ke ${deviceName}.`,
-          });
-        }
-        return;
-      }
-
-      // Fallback WebUSB / Web Bluetooth API di browser
-      if (
-        settings.method === 'webusb' &&
-        typeof navigator !== 'undefined' &&
-        'usb' in navigator
-      ) {
-        const cleanVid = parseInt(
-          settings.vendorId.replace(/^0x/i, '') || '0',
-          16,
-        );
-        const cleanPid = parseInt(
-          settings.productId.replace(/^0x/i, '') || '0',
-          16,
-        );
-        const filters =
-          !Number.isNaN(cleanVid) && cleanVid > 0
-            ? [
-                {
-                  vendorId: cleanVid,
-                  ...(!Number.isNaN(cleanPid) && cleanPid > 0
-                    ? { productId: cleanPid }
-                    : {}),
-                },
-              ]
-            : [];
-
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const device = await (navigator as any).usb.requestDevice({ filters });
-        const label =
-          device?.productName ||
-          `USB Thermal (${settings.vendorId || 'VID'}:${settings.productId || 'PID'})`;
-        setSettings((prev) => ({ ...prev, connectedDeviceName: label }));
+      // Metode & identitas perangkat dipakai untuk dialog pemilihan, lalu tersimpan untuk terminal ini.
+      const pref = kePreferensi(settings);
+      await printer.savePreferences({
+        transport: pref.transport,
+        usbVendorId: pref.usbVendorId,
+        usbProductId: pref.usbProductId,
+        bleServiceUuid: pref.bleServiceUuid,
+        bleCharacteristicUuid: pref.bleCharacteristicUuid,
+      });
+      const ok = await printer.pairPrinter();
+      if (ok) {
         setFeedbackNotice({
           type: 'success',
-          message: `Printer USB terhubung: ${label}.`,
+          message: `Printer ${settings.method === 'webusb' ? 'USB' : 'Bluetooth'} terhubung.`,
         });
-        return;
+      } else {
+        // Bila gagal karena error, notifikasi diganti pesan error dari printer (efek lastError).
+        setFeedbackNotice((cur) =>
+          cur?.type === 'error'
+            ? cur
+            : { type: 'info', message: 'Pemilihan perangkat dibatalkan atau tidak ada printer dipilih.' },
+        );
       }
-
-      if (
-        settings.method === 'ble' &&
-        typeof navigator !== 'undefined' &&
-        'bluetooth' in navigator
-      ) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const device = await (navigator as any).bluetooth.requestDevice({
-          acceptAllDevices: true,
-          optionalServices: settings.bleServiceUuid
-            ? [settings.bleServiceUuid]
-            : [],
-        });
-        const label = device?.name || 'Thermal Printer BLE';
-        setSettings((prev) => ({ ...prev, connectedDeviceName: label }));
-        setFeedbackNotice({
-          type: 'success',
-          message: `Printer Bluetooth terhubung: ${label}.`,
-        });
-        return;
-      }
-
-      const fallbackLabel =
-        settings.method === 'webusb'
-          ? `USB Thermal (${settings.vendorId || '28E9'}:${settings.productId || '0289'})`
-          : 'Thermal Printer BLE';
-      setSettings((prev) => ({ ...prev, connectedDeviceName: fallbackLabel }));
-      setFeedbackNotice({
-        type: 'success',
-        message: `Perangkat terpilih: ${fallbackLabel}.`,
-      });
-    } catch {
-      setFeedbackNotice({
-        type: 'info',
-        message: 'Pemilihan perangkat dibatalkan atau tidak ada printer dipilih.',
-      });
     } finally {
       setIsConnecting(false);
     }
   };
 
-  const handleTestPrint = () => {
+  const handleTestPrint = async () => {
+    if (settings.method !== 'browser' && !metodeAktif) {
+      setFeedbackNotice({
+        type: 'info',
+        message: 'Hubungkan printer untuk metode ini terlebih dahulu.',
+      });
+      return;
+    }
+
     setIsTestingPrint(true);
-    onTestPrint?.(settings);
-    setFeedbackNotice({
-      type: 'info',
-      message: `Perintah cetak halaman uji (${settings.paperWidth === '80mm' ? '80 Mm' : '58 Mm'}) dikirim.`,
-    });
-    setTimeout(() => {
+    setFeedbackNotice(null);
+    try {
+      if (settings.method === 'browser' && !metodeAktif) {
+        await printer.savePreferences({ transport: 'browser' });
+      }
+      const pref = kePreferensi(settings);
+      const ok = await printer.testPrint({ paperWidth: pref.paperWidth, autoCut: pref.autoCut });
+      const ukuran = settings.paperWidth === '80mm' ? '80 Mm' : '58 Mm';
+      if (ok) {
+        setFeedbackNotice({
+          type: 'info',
+          message:
+            settings.method === 'browser'
+              ? `Dialog cetak halaman uji (${ukuran}) dibuka.`
+              : `Perintah cetak halaman uji (${ukuran}) dikirim.`,
+        });
+      } else {
+        setFeedbackNotice((cur) =>
+          cur?.type === 'error'
+            ? cur
+            : { type: 'error', message: 'Halaman uji gagal dicetak. Periksa sambungan printer.' },
+        );
+      }
+    } finally {
       setIsTestingPrint(false);
-    }, 450);
+    }
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const salah = validasi(settings);
+    if (salah) {
+      setFeedbackNotice({ type: 'error', message: salah });
+      return;
+    }
+    await printer.savePreferences(kePreferensi(settings));
     onSaveSettings?.(settings);
     setFeedbackNotice({
       type: 'success',
@@ -252,7 +328,7 @@ export default function PengaturanPrinterTerminal({
 
   return (
     <form
-      onSubmit={handleSave}
+      onSubmit={(e) => void handleSave(e)}
       className="w-full h-full font-sans text-slate-700"
     >
       {/* =====================================================================
@@ -343,13 +419,23 @@ export default function PengaturanPrinterTerminal({
             </div>
 
             {/* Banner Kesiapan Perangkat */}
-            <div className="mt-3.5 rounded-xl border border-emerald-200/80 bg-[#f2faf6] px-4 py-3 flex items-start gap-3">
-              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <div
+              className={`mt-3.5 rounded-xl border px-4 py-3 flex items-start gap-3 ${
+                didukung
+                  ? 'border-emerald-200/80 bg-[#f2faf6]'
+                  : 'border-amber-200/90 bg-[#fdf8f0]'
+              }`}
+            >
+              {didukung ? (
+                <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              )}
               <div className="text-xs">
-                <p className="font-bold text-emerald-900">
+                <p className={`font-bold ${didukung ? 'text-emerald-900' : 'text-amber-900'}`}>
                   {readinessBanner.title}
                 </p>
-                <p className="text-[11px] text-emerald-700/90 mt-0.5">
+                <p className={`text-[11px] mt-0.5 ${didukung ? 'text-emerald-700/90' : 'text-amber-800/90'}`}>
                   {readinessBanner.subtitle}
                 </p>
               </div>
@@ -626,7 +712,7 @@ export default function PengaturanPrinterTerminal({
                 <p className="text-xs font-extrabold text-[#0f3d56] truncate">
                   {settings.method === 'browser'
                     ? 'Antrean Sistem Operasi'
-                    : settings.connectedDeviceName || 'Belum ada printer terpilih'}
+                    : connectedDeviceName || 'Belum ada printer terpilih'}
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   {selectedMethodMeta.label}
@@ -658,7 +744,7 @@ export default function PengaturanPrinterTerminal({
             <div className="mt-4 space-y-2.5">
               <button
                 type="button"
-                onClick={handleConnectDevice}
+                onClick={() => void handleConnectDevice()}
                 disabled={isConnecting}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#0077b6] hover:bg-[#00669e] active:bg-[#005787] disabled:opacity-60 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
               >
@@ -670,7 +756,7 @@ export default function PengaturanPrinterTerminal({
 
               <button
                 type="button"
-                onClick={handleTestPrint}
+                onClick={() => void handleTestPrint()}
                 disabled={isTestingPrint}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[#0f3d56] text-xs font-bold transition-colors cursor-pointer"
               >
@@ -715,8 +801,11 @@ export default function PengaturanPrinterTerminal({
               className={`rounded-xl border px-3.5 py-2.5 text-[11px] leading-relaxed ${
                 feedbackNotice.type === 'success'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                  : 'border-sky-200 bg-sky-50 text-[#0f3d56]'
+                  : feedbackNotice.type === 'error'
+                    ? 'border-rose-200 bg-rose-50 text-rose-800'
+                    : 'border-sky-200 bg-sky-50 text-[#0f3d56]'
               }`}
+              role={feedbackNotice.type === 'error' ? 'alert' : 'status'}
             >
               {feedbackNotice.message}
             </div>

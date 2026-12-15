@@ -1,38 +1,20 @@
 import { Role } from "@/types/role";
 
+/** Peta akses menu; harus sejalan dengan policy backend (backend tetap penentu akhir). */
 export const permissions = {
-  dashboard: [
-    Role.ADMIN,
-    Role.DOKTER,
-    Role.PERAWAT,
-    Role.FARMASI,
-  ],
+  dashboard: Object.values(Role),
 
-  emr: [
-    Role.ADMIN,
-    Role.DOKTER,
-    Role.PERAWAT,
-  ],
+  emr: [Role.ADMIN, Role.ADMIN_SISTEM, Role.DOKTER, Role.PERAWAT],
 
-  antrianPoli: [
-    Role.ADMIN,
-    Role.DOKTER,
-    Role.PERAWAT,
-  ],
+  antrianPoli: [Role.ADMIN, Role.ADMIN_SISTEM, Role.DOKTER, Role.PERAWAT, Role.PENDAFTARAN, Role.KASIR],
 
-  farmasi: [
-    Role.ADMIN,
-    Role.FARMASI,
-  ],
+  pendaftaran: [Role.ADMIN, Role.ADMIN_SISTEM, Role.PERAWAT, Role.PENDAFTARAN],
 
-  laporan: [
-    Role.ADMIN,
-    Role.DOKTER,
-    Role.PERAWAT,
-  ],
+  farmasi: [Role.ADMIN, Role.ADMIN_SISTEM, Role.FARMASI, Role.PENGADAAN],
 
-  pembayaran: [
-    Role.ADMIN,
-  ],
+  laporan: [Role.ADMIN, Role.ADMIN_SISTEM, Role.DOKTER, Role.PERAWAT],
 
+  pembayaran: [Role.ADMIN, Role.ADMIN_SISTEM, Role.KASIR],
+
+  penggunaHakAkses: [Role.ADMIN],
 };

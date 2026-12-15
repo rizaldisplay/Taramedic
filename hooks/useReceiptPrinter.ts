@@ -13,19 +13,27 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { printReceiptInBrowser } from '@/lib/printer/browser-print';
 import { encodeEscPosReceipt } from '@/lib/printer/escpos';
 import { describePrinterError } from '@/lib/printer/errors';
-import { TRANSPORT_LABEL, createTransports } from '@/lib/printer/transports';
+import {
+  BROWSER_DEVICE,
+  TRANSPORT_LABEL,
+  createTransports,
+  type TransportOptions,
+} from '@/lib/printer/transports';
 import type {
   InstitutionConfig,
   PairedDevice,
   PaperWidth,
+  PrinterIdentity,
   PrinterStatus,
   PrinterTransportType,
   StoredPrinterPrefs,
   Ticket,
 } from '@/types/printer';
 
+/** Satu kunci untuk mesin antrean dan Pengaturan > Printer & Thermal (preferensi per browser terminal). */
 const STORAGE_KEY = 'kiosk-receipt-printer';
 const RECONNECT_DELAY_MS = 2500;
 
@@ -40,10 +48,35 @@ export const STATUS_TONE: Record<PrinterStatus, string> = {
 
 const DEFAULT_PREFS: StoredPrinterPrefs = {
   paperWidth: 58,
+  autoCut: true,
   transport: 'bluetooth',
   devices: {},
   autoReconnectEnabled: true,
+  usbVendorId: '',
+  usbProductId: '',
+  bleServiceUuid: '000018f0-0000-1000-8000-00805f9b34fb',
+  bleCharacteristicUuid: '00002af1-0000-1000-8000-00805f9b34fb',
 };
+
+/** Preferensi yang bisa diubah dari halaman pengaturan. */
+export type PrinterPreferences = Pick<StoredPrinterPrefs, 'transport' | 'paperWidth' | 'autoCut'> & PrinterIdentity;
+
+/** "28E9" / "0x28e9" -> 0x28e9; kosong/tidak valid -> undefined. */
+export function parseUsbId(value: string): number | undefined {
+  const clean = value.trim().replace(/^0x/i, '');
+  if (!/^[0-9a-f]{1,4}$/i.test(clean)) return undefined;
+  const n = parseInt(clean, 16);
+  return n > 0 ? n : undefined;
+}
+
+function transportOptions(prefs: StoredPrinterPrefs): TransportOptions {
+  return {
+    usbVendorId: parseUsbId(prefs.usbVendorId),
+    usbProductId: parseUsbId(prefs.usbProductId),
+    bleServiceUuid: prefs.bleServiceUuid.trim().toLowerCase() || undefined,
+    bleCharacteristicUuid: prefs.bleCharacteristicUuid.trim().toLowerCase() || undefined,
+  };
+}
 
 export interface AutoReconnectOptions {
   /**
@@ -52,6 +85,8 @@ export interface AutoReconnectOptions {
    */
   silent?: boolean;
 }
+
+export type PrintOverrides = Partial<Pick<StoredPrinterPrefs, 'paperWidth' | 'autoCut'>>;
 
 export interface UseReceiptPrinterResult {
   /** Apakah jalur yang sedang dipilih didukung browser ini. */
@@ -74,6 +109,11 @@ export interface UseReceiptPrinterResult {
   paperWidth: PaperWidth;
   setPaperWidth: (width: PaperWidth) => void;
 
+  /** Preferensi tersimpan (halaman Pengaturan > Printer & Thermal). */
+  preferences: PrinterPreferences;
+  /** Simpan preferensi; berlaku langsung untuk pair/cetak berikutnya. Ganti jalur = putus dari jalur lama. */
+  savePreferences: (patch: Partial<PrinterPreferences>) => Promise<void>;
+
   autoReconnectEnabled: boolean;
   toggleAutoReconnect: () => void;
 
@@ -82,8 +122,12 @@ export interface UseReceiptPrinterResult {
   disconnect: () => Promise<void>;
   forgetPrinter: () => Promise<void>;
 
-  printTicket: (ticket: Ticket) => Promise<boolean>;
-  testPrint: () => Promise<boolean>;
+  /** `overrides`: lebar kertas / potong otomatis yang belum disimpan (cetak uji dari halaman pengaturan). */
+  printTicket: (ticket: Ticket, overrides?: PrintOverrides) => Promise<boolean>;
+  testPrint: (overrides?: PrintOverrides) => Promise<boolean>;
+
+  /** Preferensi dari localStorage sudah dimuat dan dukungan API browser sudah diperiksa. */
+  ready: boolean;
 }
 
 function loadPrefs(): StoredPrinterPrefs {
@@ -106,11 +150,20 @@ function loadPrefs(): StoredPrinterPrefs {
       devices.bluetooth = { id: parsed.deviceId, name: parsed.deviceName ?? '' };
     }
 
+    const transport =
+      parsed.transport === 'usb' || parsed.transport === 'browser' ? parsed.transport : 'bluetooth';
+    const str = (v: unknown, fallback: string) => (typeof v === 'string' ? v : fallback);
+
     return {
       paperWidth: parsed.paperWidth === 80 ? 80 : 58,
-      transport: parsed.transport === 'usb' ? 'usb' : 'bluetooth',
-      devices,
+      autoCut: parsed.autoCut !== false,
+      transport,
+      devices: transport === 'browser' ? { ...devices, browser: BROWSER_DEVICE } : devices,
       autoReconnectEnabled: parsed.autoReconnectEnabled !== false,
+      usbVendorId: str(parsed.usbVendorId, DEFAULT_PREFS.usbVendorId),
+      usbProductId: str(parsed.usbProductId, DEFAULT_PREFS.usbProductId),
+      bleServiceUuid: str(parsed.bleServiceUuid, DEFAULT_PREFS.bleServiceUuid),
+      bleCharacteristicUuid: str(parsed.bleCharacteristicUuid, DEFAULT_PREFS.bleCharacteristicUuid),
     };
   } catch {
     return DEFAULT_PREFS;
@@ -133,14 +186,17 @@ function buildTestTicket(): Ticket {
 
 export function useReceiptPrinter(config: InstitutionConfig): UseReceiptPrinterResult {
   const [transports] = useState(createTransports);
-  const [prefs, setPrefs] = useState<StoredPrinterPrefs>(() => loadPrefs());
+  // Dimulai dari default (sama di server & klien), lalu dibaca dari localStorage setelah mount.
+  const [prefs, setPrefs] = useState<StoredPrinterPrefs>(DEFAULT_PREFS);
   const [status, setStatus] = useState<PrinterStatus>('idle');
   const [lastError, setLastError] = useState('');
   const [hydrated, setHydrated] = useState(false);
 
+  // Dukungan API browser baru diketahui setelah mount (server tidak punya navigator).
   const supportedTransports: Record<PrinterTransportType, boolean> = {
-    bluetooth: transports.bluetooth.isSupported(),
-    usb: transports.usb.isSupported(),
+    bluetooth: hydrated && transports.bluetooth.isSupported(),
+    usb: hydrated && transports.usb.isSupported(),
+    browser: hydrated && transports.browser.isSupported(),
   };
 
   // Ref agar callback async selalu membaca nilai terbaru tanpa jadi dependency.
@@ -156,8 +212,18 @@ export function useReceiptPrinter(config: InstitutionConfig): UseReceiptPrinterR
     configRef.current = config;
   });
 
+  // Muat preferensi tersimpan sekali setelah mount. (Dulu `hydrated` tidak pernah true sehingga
+  // sambung otomatis saat halaman dibuka tidak pernah berjalan.)
   useEffect(() => {
-    if (typeof window === 'undefined') {
+    const loaded = loadPrefs();
+    prefsRef.current = loaded;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- membaca localStorage hanya bisa di klien
+    setPrefs(loaded);
+    setHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !hydrated) {
       return;
     }
 
@@ -166,7 +232,7 @@ export function useReceiptPrinter(config: InstitutionConfig): UseReceiptPrinterR
     } catch {
       // localStorage bisa penuh atau dinonaktifkan; abaikan.
     }
-  }, [prefs]);
+  }, [prefs, hydrated]);
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current) {
@@ -219,7 +285,7 @@ export function useReceiptPrinter(config: InstitutionConfig): UseReceiptPrinterR
     setStatus('pairing');
 
     try {
-      const device = await transport.pair();
+      const device = await transport.pair(transportOptions(prefsRef.current));
 
       if (!device) {
         setStatus(transport.isConnected() ? 'connected' : 'idle');
@@ -268,7 +334,7 @@ export function useReceiptPrinter(config: InstitutionConfig): UseReceiptPrinterR
       let found = false;
 
       try {
-        const device = await transport.reconnect(saved);
+        const device = await transport.reconnect(saved, transportOptions(prefsRef.current));
 
         if (device) {
           watchDisconnect(type);
@@ -365,11 +431,33 @@ export function useReceiptPrinter(config: InstitutionConfig): UseReceiptPrinterR
         // sudah putus
       }
 
-      setPrefs((value) => ({ ...value, transport: next }));
+      const updated: StoredPrinterPrefs = {
+        ...prefsRef.current,
+        transport: next,
+        devices: next === 'browser' ? { ...prefsRef.current.devices, browser: BROWSER_DEVICE } : prefsRef.current.devices,
+      };
+      prefsRef.current = updated;
+      setPrefs(updated);
       setLastError('');
-      setStatus('idle');
+      setStatus(next === 'browser' && transports.browser.isSupported() ? 'connected' : 'idle');
     },
     [transports, clearReconnectTimer],
+  );
+
+  const savePreferences = useCallback(
+    async (patch: Partial<PrinterPreferences>) => {
+      const { transport: nextTransport, ...rest } = patch;
+
+      if (nextTransport && nextTransport !== prefsRef.current.transport) {
+        await setTransport(nextTransport);
+      }
+
+      // Langsung ke ref agar pair()/cetak yang dipanggil setelah ini memakai nilai baru.
+      const updated: StoredPrinterPrefs = { ...prefsRef.current, ...rest };
+      prefsRef.current = updated;
+      setPrefs(updated);
+    },
+    [setTransport],
   );
 
   const setPaperWidth = useCallback((width: PaperWidth) => {
@@ -382,7 +470,7 @@ export function useReceiptPrinter(config: InstitutionConfig): UseReceiptPrinterR
 
   /** Cetak berurutan: tiket yang datang bersamaan antre, tidak saling menimpa. */
   const printTicket = useCallback(
-    (ticket: Ticket): Promise<boolean> => {
+    (ticket: Ticket, overrides: PrintOverrides = {}): Promise<boolean> => {
       const job = async (): Promise<boolean> => {
         const type = prefsRef.current.transport;
         const transport = transports[type];
@@ -398,12 +486,17 @@ export function useReceiptPrinter(config: InstitutionConfig): UseReceiptPrinterR
             }
           }
 
-          const bytes = await encodeEscPosReceipt(ticket, {
+          const options = {
             ...configRef.current,
-            paperWidth: prefsRef.current.paperWidth,
-          });
+            paperWidth: overrides.paperWidth ?? prefsRef.current.paperWidth,
+            autoCut: overrides.autoCut ?? prefsRef.current.autoCut,
+          };
 
-          await transport.write(bytes);
+          if (type === 'browser') {
+            await printReceiptInBrowser(ticket, options);
+          } else {
+            await transport.write(await encodeEscPosReceipt(ticket, options));
+          }
           setLastError('');
           setStatus('connected');
 
@@ -423,7 +516,10 @@ export function useReceiptPrinter(config: InstitutionConfig): UseReceiptPrinterR
     [transports, fail],
   );
 
-  const testPrint = useCallback(() => printTicket(buildTestTicket()), [printTicket]);
+  const testPrint = useCallback(
+    (overrides?: PrintOverrides) => printTicket(buildTestTicket(), overrides),
+    [printTicket],
+  );
 
   const transport = prefs.transport;
   const saved = prefs.devices[transport];
@@ -466,6 +562,17 @@ export function useReceiptPrinter(config: InstitutionConfig): UseReceiptPrinterR
     paperWidth: prefs.paperWidth,
     setPaperWidth,
 
+    preferences: {
+      transport: prefs.transport,
+      paperWidth: prefs.paperWidth,
+      autoCut: prefs.autoCut,
+      usbVendorId: prefs.usbVendorId,
+      usbProductId: prefs.usbProductId,
+      bleServiceUuid: prefs.bleServiceUuid,
+      bleCharacteristicUuid: prefs.bleCharacteristicUuid,
+    },
+    savePreferences,
+
     autoReconnectEnabled: prefs.autoReconnectEnabled,
     toggleAutoReconnect,
 
@@ -476,5 +583,7 @@ export function useReceiptPrinter(config: InstitutionConfig): UseReceiptPrinterR
 
     printTicket,
     testPrint,
+
+    ready: hydrated,
   };
 }

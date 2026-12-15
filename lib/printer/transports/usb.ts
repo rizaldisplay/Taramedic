@@ -1,5 +1,5 @@
 import type { PairedDevice } from '@/types/printer';
-import type { PrinterTransport } from './types';
+import type { PrinterTransport, TransportOptions } from './types';
 
 declare global {
   interface Navigator {
@@ -175,11 +175,15 @@ export class UsbTransport implements PrinterTransport {
     this.disconnectHandler = handler;
   }
 
-  async pair(): Promise<PairedDevice | null> {
+  async pair(options: TransportOptions = {}): Promise<PairedDevice | null> {
     let device: USBDevice;
+    // Vendor/Product ID dari pengaturan mempersempit dialog; tanpa itu semua perangkat non-terlindungi tampil.
+    const filters: UsbDeviceFilter[] = options.usbVendorId
+      ? [{ vendorId: options.usbVendorId, ...(options.usbProductId ? { productId: options.usbProductId } : {}) }]
+      : USB_FILTERS;
 
     try {
-      device = await navigator.usb.requestDevice({ filters: USB_FILTERS });
+      device = await navigator.usb.requestDevice({ filters });
     } catch (error) {
       if (error instanceof DOMException && error.name === 'NotFoundError') {
         return null; // dialog dibatalkan

@@ -1,6 +1,9 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+// Logistik & Pengadaan > Pembelian & Pengadaan > Pemasok & Mapping. Desain mockup dipertahankan
+// (salinan di ../_backup/pemasok-mapping-mockup-2026-12-13/); data dari /api/pemasok/*.
+// Mapping menunjuk produk Master Farmasi (drug_products); satuan = satuan dasar/kemasan produk.
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Archive,
   ArrowUpDown,
@@ -16,6 +19,7 @@ import {
   Eye,
   Info,
   Link2,
+  Loader2,
   Pencil,
   Plus,
   Search,
@@ -25,38 +29,33 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { useDebouncedValue, useServerList } from '@/features/data-master/farmasi/components/useServerList';
+import { DialogKonfirmasi, type Konfirmasi } from '@/features/manajemen-klinik/organisasi/shared/ui';
+import type {
+  JenisPemasok,
+  OpsiPemasok,
+  PemasokItem,
+  PemasokStatus,
+  ProdukOpsi,
+  ProductMappingItem,
+  RingkasanStatus,
+} from '@/types/domain/pemasok';
+import {
+  cariProdukMapping,
+  eksporMapping,
+  errorField,
+  fetchMapping,
+  fetchOpsiPemasok,
+  fetchPemasok,
+  hapusMapping,
+  pesanError,
+  simpanMapping,
+  simpanPemasok,
+  ubahStatusPemasok,
+  unduhBlob,
+} from '../services/pemasokApi';
 
-export type PemasokStatus = 'aktif' | 'nonaktif';
-
-export type PemasokJenis =
-  | 'Produsen yang menjual langsung'
-  | 'Distributor'
-  | 'Pedagang Besar Farmasi';
-
-export interface PemasokItem {
-  id: string;
-  kode: string;
-  nama: string;
-  jenis: PemasokJenis;
-  telepon?: string | null;
-  email?: string | null;
-  alamat?: string;
-  tempoHari: number;
-  status: PemasokStatus;
-}
-
-export interface ProductMappingItem {
-  id: string;
-  produkNama: string;
-  kodeProduk: string;
-  pemasokId: string;
-  pemasokNama: string;
-  hargaBeli: number;
-  satuan: string;
-  moq: number;
-  leadTimeHari?: number;
-  status: PemasokStatus;
-}
+export type { PemasokItem, PemasokStatus, ProductMappingItem };
 
 export type ActivePemasokTab = 'master_pemasok' | 'mapping_produk';
 
@@ -69,114 +68,160 @@ type MappingSortField =
   | 'status';
 type SortDirection = 'asc' | 'desc';
 
-const DEFAULT_PEMASOK: PemasokItem[] = [
-  {
-    id: 'sup-1',
-    kode: 'SUP-000167',
-    nama: 'Novala',
-    jenis: 'Produsen yang menjual langsung',
-    telepon: '081511210076',
-    email: 'marina.novala@gmail.com',
-    alamat: 'Jl. Industri Farmasi No. 12, Jakarta Timur',
-    tempoHari: 31,
-    status: 'aktif',
-  },
-  {
-    id: 'sup-2',
-    kode: 'SUP-000033',
-    nama: 'PT. Alkesindo Farma Tara',
-    jenis: 'Distributor',
-    telepon: null,
-    email: 'farmatara@gmail.com',
-    alamat: 'Jl. Kesehatan Raya No. 88, Jakarta Pusat',
-    tempoHari: 31,
-    status: 'aktif',
-  },
-  {
-    id: 'sup-3',
-    kode: 'SUP-000166',
-    nama: 'test',
-    jenis: 'Produsen yang menjual langsung',
-    telepon: null,
-    email: null,
-    alamat: 'Belum diisi',
-    tempoHari: 0,
-    status: 'nonaktif',
-  },
-];
+/** Isian form pemasok (teks kosong = belum diisi). */
+interface PemasokForm {
+  id: string;
+  kode: string;
+  nama: string;
+  jenis: JenisPemasok;
+  telepon: string;
+  email: string;
+  alamat: string;
+  tempoHari: number;
+  status: PemasokStatus;
+}
 
-const DEFAULT_MAPPINGS: ProductMappingItem[] = [
-  {
-    id: 'map-1',
-    produkNama: 'Ambroxol 30 mg Tablet',
-    kodeProduk: 'OBT-0023',
-    pemasokId: 'sup-2',
-    pemasokNama: 'PT. Alkesindo Farma Tara',
-    hargaBeli: 500000,
-    satuan: 'Tablet',
-    moq: 0,
-    leadTimeHari: 3,
-    status: 'aktif',
-  },
-  {
-    id: 'map-2',
-    produkNama: 'Amlodipine 5 mg Tablet',
-    kodeProduk: 'OBT-0010',
-    pemasokId: 'sup-2',
-    pemasokNama: 'PT. Alkesindo Farma Tara',
-    hargaBeli: 30000,
-    satuan: 'Tablet',
-    moq: 0,
-    leadTimeHari: 2,
-    status: 'aktif',
-  },
-  {
-    id: 'map-3',
-    produkNama: 'Topan Farma',
-    kodeProduk: 'TST-009',
-    pemasokId: 'sup-1',
-    pemasokNama: 'Novala',
-    hargaBeli: 30000,
-    satuan: 'mg',
-    moq: 50,
-    leadTimeHari: 5,
-    status: 'aktif',
-  },
+/** Isian form mapping; `satuanOpsi` = satuan produk terpilih dari Master Produk. */
+interface MappingForm {
+  id: string;
+  produkId: string;
+  produkNama: string;
+  kodeProduk: string;
+  satuanOpsi: string[];
+  pemasokId: string;
+  hargaBeli: number;
+  satuan: string;
+  moq: number;
+  leadTimeHari: number | null;
+  status: PemasokStatus;
+}
+
+const PEMASOK_KOSONG: PemasokForm = {
+  id: '', kode: '', nama: '', jenis: 'distributor', telepon: '', email: '', alamat: '', tempoHari: 30, status: 'aktif',
+};
+const MAPPING_KOSONG: MappingForm = {
+  id: '', produkId: '', produkNama: '', kodeProduk: '', satuanOpsi: [], pemasokId: '', hargaBeli: 0, satuan: '', moq: 0, leadTimeHari: null, status: 'aktif',
+};
+const RINGKASAN_KOSONG: RingkasanStatus = { total: 0, aktif: 0, nonaktif: 0 };
+const JENIS_BAWAAN: OpsiPemasok['jenis'] = [
+  { value: 'produsen', label: 'Produsen yang menjual langsung' },
+  { value: 'distributor', label: 'Distributor' },
+  { value: 'pbf', label: 'Pedagang Besar Farmasi' },
 ];
 
 function formatRupiah(nominal: number): string {
   return `Rp ${nominal.toLocaleString('id-ID')}`;
 }
 
-export default function ManajemenPemasok({
-  initialPemasok = DEFAULT_PEMASOK,
-  initialMappings = DEFAULT_MAPPINGS,
-  defaultTab = 'master_pemasok',
-  onCreatePemasok,
-  onUpdatePemasok,
-  onArchivePemasok,
-  onCreateMapping,
-  onUpdateMapping,
-  onDeleteMapping,
+function GalatIsian({ pesan }: { pesan?: string }) {
+  return pesan ? <p className="text-[11px] text-rose-600 mt-1">{pesan}</p> : null;
+}
+
+/**
+ * Kolom "Nama Produk" pada form mapping: tampilan input mockup + daftar saran produk aktif dari Master Produk.
+ * Memilih produk mengisi kode produk dan pilihan satuan.
+ */
+function PilihProduk({
+  nilai,
+  onPilih,
+  onKetik,
 }: {
-  initialPemasok?: PemasokItem[];
-  initialMappings?: ProductMappingItem[];
+  nilai: string;
+  onPilih: (p: ProdukOpsi) => void;
+  onKetik: (teks: string) => void;
+}) {
+  const [buka, setBuka] = useState(false);
+  const [hasil, setHasil] = useState<ProdukOpsi[]>([]);
+  const [memuat, setMemuat] = useState(false);
+  const cari = useDebouncedValue(nilai.trim(), 300);
+
+  useEffect(() => {
+    if (!buka) return;
+    let batal = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- status muat untuk pencarian baru
+    setMemuat(true);
+    cariProdukMapping(cari)
+      .then((d) => !batal && setHasil(d))
+      .catch(() => !batal && setHasil([]))
+      .finally(() => !batal && setMemuat(false));
+    return () => {
+      batal = true;
+    };
+  }, [cari, buka]);
+
+  return (
+    <div className="relative">
+      <input
+        type="text"
+        required
+        role="combobox"
+        aria-expanded={buka}
+        aria-controls="daftar-produk-mapping"
+        aria-autocomplete="list"
+        autoComplete="off"
+        value={nilai}
+        placeholder="Cari nama atau kode produk"
+        onFocus={() => setBuka(true)}
+        onBlur={() => setTimeout(() => setBuka(false), 150)}
+        onChange={(e) => {
+          onKetik(e.target.value);
+          setBuka(true);
+        }}
+        className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
+      />
+      {buka && (
+        <ul
+          id="daftar-produk-mapping"
+          role="listbox"
+          className="absolute z-10 left-0 right-0 mt-1 max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg py-1"
+        >
+          {memuat && hasil.length === 0 && <li className="px-3 py-2 text-slate-400">Mencari produk…</li>}
+          {!memuat && hasil.length === 0 && (
+            <li className="px-3 py-2 text-slate-400">Produk aktif tidak ditemukan di Master Produk.</li>
+          )}
+          {hasil.map((p) => (
+            <li key={p.id} role="option" aria-selected={false}>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onPilih(p);
+                  setBuka(false);
+                }}
+                className="w-full text-left px-3 py-2 hover:bg-[#edf7fc] cursor-pointer"
+              >
+                <span className="block font-bold text-[#0f3d56]">{p.nama}</span>
+                <span className="block text-[11px] text-slate-400 font-mono">
+                  {p.kode} · {p.kelas}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export default function ManajemenPemasok({
+  defaultTab = 'master_pemasok',
+}: {
   defaultTab?: ActivePemasokTab;
-  onCreatePemasok?: (item: PemasokItem) => void;
-  onUpdatePemasok?: (item: PemasokItem) => void;
-  onArchivePemasok?: (item: PemasokItem) => void;
-  onCreateMapping?: (item: ProductMappingItem) => void;
-  onUpdateMapping?: (item: ProductMappingItem) => void;
-  onDeleteMapping?: (item: ProductMappingItem) => void;
 }) {
   const [activeTab, setActiveTab] = useState<ActivePemasokTab>(defaultTab);
+  const [umpanBalik, setUmpanBalik] = useState<{ pesan: string; galat: boolean } | null>(null);
+  const beriTahu = useCallback((pesan: string, galat = false) => setUmpanBalik({ pesan, galat }), []);
+  const [konfirmasi, setKonfirmasi] = useState<Konfirmasi | null>(null);
+  const [proses, setProses] = useState(false);
+  const [galat, setGalat] = useState<Record<string, string>>({});
+  const [bisaKelola, setBisaKelola] = useState(false);
+  const [opsi, setOpsi] = useState<OpsiPemasok>({ pemasok: [], jenis: JENIS_BAWAAN });
 
   // =========================================================================
   // STATE MASTER PEMASOK
   // =========================================================================
-  const [pemasokList, setPemasokList] =
-    useState<PemasokItem[]>(initialPemasok);
   const [supSearch, setSupSearch] = useState('');
+  const cariPemasok = useDebouncedValue(supSearch.trim(), 350);
   const [supStatusFilter, setSupStatusFilter] = useState<'all' | PemasokStatus>(
     'all',
   );
@@ -184,31 +229,21 @@ export default function ManajemenPemasok({
   const [supSortDir, setSupSortDir] = useState<SortDirection>('asc');
   const [supPageSize, setSupPageSize] = useState<number>(10);
   const [supPage, setSupPage] = useState<number>(1);
+  const [supStats, setSupStats] = useState<RingkasanStatus>(RINGKASAN_KOSONG);
 
   // Modals Master Pemasok
   const [detailPemasok, setDetailPemasok] = useState<PemasokItem | null>(null);
-  const [editingPemasok, setEditingPemasok] = useState<PemasokItem | null>(
+  const [editingPemasok, setEditingPemasok] = useState<PemasokForm | null>(
     null,
   );
   const [isCreatingPemasok, setIsCreatingPemasok] = useState(false);
-  const [newPemasok, setNewPemasok] = useState<PemasokItem>({
-    id: '',
-    kode: '',
-    nama: '',
-    jenis: 'Distributor',
-    telepon: '',
-    email: '',
-    alamat: '',
-    tempoHari: 30,
-    status: 'aktif',
-  });
+  const [newPemasok, setNewPemasok] = useState<PemasokForm>(PEMASOK_KOSONG);
 
   // =========================================================================
   // STATE MAPPING PRODUK PEMASOK
   // =========================================================================
-  const [mappings, setMappings] =
-    useState<ProductMappingItem[]>(initialMappings);
   const [mapSearch, setMapSearch] = useState('');
+  const cariMapping = useDebouncedValue(mapSearch.trim(), 350);
   const [mapSupplierFilter, setMapSupplierFilter] = useState<string>('all');
   const [mapStatusFilter, setMapStatusFilter] = useState<'all' | PemasokStatus>(
     'all',
@@ -218,132 +253,88 @@ export default function ManajemenPemasok({
   const [mapSortDir, setMapSortDir] = useState<SortDirection>('asc');
   const [mapPageSize, setMapPageSize] = useState<number>(5);
   const [mapPage, setMapPage] = useState<number>(1);
+  const [mapStats, setMapStats] = useState<RingkasanStatus>(RINGKASAN_KOSONG);
 
   // Modals Mapping Produk Pemasok
   const [detailMapping, setDetailMapping] = useState<ProductMappingItem | null>(
     null,
   );
   const [editingMapping, setEditingMapping] =
-    useState<ProductMappingItem | null>(null);
+    useState<MappingForm | null>(null);
   const [isCreatingMapping, setIsCreatingMapping] = useState(false);
-  const [newMapping, setNewMapping] = useState<ProductMappingItem>({
-    id: '',
-    produkNama: '',
-    kodeProduk: '',
-    pemasokId: initialPemasok[0]?.id ?? '',
-    pemasokNama: initialPemasok[0]?.nama ?? '',
-    hargaBeli: 0,
-    satuan: 'Tablet',
-    moq: 0,
-    leadTimeHari: 1,
-    status: 'aktif',
-  });
+  const [newMapping, setNewMapping] = useState<MappingForm>(MAPPING_KOSONG);
 
   // =========================================================================
-  // KPI & DERIVED DATA MASTER PEMASOK
+  // DATA DARI SERVER
   // =========================================================================
-  const supStats = useMemo(() => {
-    const total = pemasokList.length;
-    const aktif = pemasokList.filter((p) => p.status === 'aktif').length;
-    const nonaktif = pemasokList.filter((p) => p.status === 'nonaktif').length;
-    return { total, aktif, nonaktif };
-  }, [pemasokList]);
+  const filterPemasok = {
+    search: cariPemasok,
+    status: supStatusFilter === 'all' ? '' : supStatusFilter,
+    sort: supSortField,
+    dir: supSortDir,
+    page: supPage,
+    perPage: supPageSize,
+  } as const;
+  const daftarPemasok = useServerList<PemasokItem>(
+    () =>
+      fetchPemasok(filterPemasok).then((r) => {
+        setSupStats(r.ringkasan);
+        setBisaKelola(r.bisaKelola);
+        return r;
+      }),
+    JSON.stringify(filterPemasok),
+    (p) => beriTahu(p, true),
+  );
 
-  const filteredPemasok = useMemo(() => {
-    const q = supSearch.trim().toLowerCase();
-    const list = pemasokList.filter((item) => {
-      if (supStatusFilter !== 'all' && item.status !== supStatusFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        item.nama.toLowerCase().includes(q) ||
-        item.kode.toLowerCase().includes(q) ||
-        (item.telepon ?? '').toLowerCase().includes(q) ||
-        (item.email ?? '').toLowerCase().includes(q)
-      );
-    });
+  const filterMapping = {
+    search: cariMapping,
+    status: mapStatusFilter === 'all' ? '' : mapStatusFilter,
+    pemasokId: mapSupplierFilter === 'all' ? '' : mapSupplierFilter,
+    sort: mapSortField,
+    dir: mapSortDir,
+    page: mapPage,
+    perPage: mapPageSize,
+  } as const;
+  const daftarMapping = useServerList<ProductMappingItem>(
+    () =>
+      fetchMapping(filterMapping).then((r) => {
+        setMapStats(r.ringkasan);
+        setBisaKelola(r.bisaKelola);
+        return r;
+      }),
+    JSON.stringify(filterMapping),
+    (p) => beriTahu(p, true),
+  );
 
-    return [...list].sort((a, b) => {
-      let cmp = 0;
-      if (supSortField === 'tempoHari') {
-        cmp = a.tempoHari - b.tempoHari;
-      } else {
-        cmp = String(a[supSortField]).localeCompare(String(b[supSortField]));
-      }
-      return supSortDir === 'asc' ? cmp : -cmp;
-    });
-  }, [pemasokList, supSearch, supStatusFilter, supSortField, supSortDir]);
+  // Pilihan pemasok (filter & form mapping) + jenis; dimuat ulang setelah daftar pemasok berubah.
+  useEffect(() => {
+    let batal = false;
+    fetchOpsiPemasok()
+      .then((o) => !batal && setOpsi(o))
+      .catch(() => undefined); // daftar utama sudah menampilkan galat
+    return () => {
+      batal = true;
+    };
+  }, [daftarPemasok.version]);
 
-  const supTotalItems = filteredPemasok.length;
-  const supTotalPages = Math.max(1, Math.ceil(supTotalItems / supPageSize));
-  const safeSupPage = Math.min(supPage, supTotalPages);
-  const paginatedPemasok = useMemo(() => {
-    const start = (safeSupPage - 1) * supPageSize;
-    return filteredPemasok.slice(start, start + supPageSize);
-  }, [filteredPemasok, safeSupPage, supPageSize]);
+  const paginatedPemasok = daftarPemasok.items;
+  const supTotalItems = daftarPemasok.meta.totalData;
+  const safeSupPage = daftarPemasok.meta.currentPage;
+  const supTotalPages = Math.max(1, daftarPemasok.meta.lastPage);
+  const supPerPage = daftarPemasok.meta.perPage;
 
-  // =========================================================================
-  // KPI & DERIVED DATA MAPPING PRODUK PEMASOK
-  // =========================================================================
-  const mapStats = useMemo(() => {
-    const total = mappings.length;
-    const aktif = mappings.filter((m) => m.status === 'aktif').length;
-    const nonaktif = mappings.filter((m) => m.status === 'nonaktif').length;
-    return { total, aktif, nonaktif };
-  }, [mappings]);
+  const paginatedMappings = daftarMapping.items;
+  const mapTotalItems = daftarMapping.meta.totalData;
+  const safeMapPage = daftarMapping.meta.currentPage;
+  const mapTotalPages = Math.max(1, daftarMapping.meta.lastPage);
+  const mapPerPage = daftarMapping.meta.perPage;
 
-  const supplierFilterOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    pemasokList.forEach((p) => map.set(p.id, p.nama));
-    mappings.forEach((m) => {
-      if (!map.has(m.pemasokId)) map.set(m.pemasokId, m.pemasokNama);
-    });
-    return Array.from(map.entries()).map(([id, nama]) => ({ id, nama }));
-  }, [pemasokList, mappings]);
-
-  const filteredMappings = useMemo(() => {
-    const q = mapSearch.trim().toLowerCase();
-    const list = mappings.filter((item) => {
-      if (mapSupplierFilter !== 'all' && item.pemasokId !== mapSupplierFilter) {
-        return false;
-      }
-      if (mapStatusFilter !== 'all' && item.status !== mapStatusFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        item.produkNama.toLowerCase().includes(q) ||
-        item.kodeProduk.toLowerCase().includes(q) ||
-        item.pemasokNama.toLowerCase().includes(q)
-      );
-    });
-
-    return [...list].sort((a, b) => {
-      let cmp = 0;
-      if (mapSortField === 'hargaBeli' || mapSortField === 'moq') {
-        cmp = a[mapSortField] - b[mapSortField];
-      } else {
-        cmp = String(a[mapSortField]).localeCompare(String(b[mapSortField]));
-      }
-      return mapSortDir === 'asc' ? cmp : -cmp;
-    });
-  }, [
-    mappings,
-    mapSearch,
-    mapSupplierFilter,
-    mapStatusFilter,
-    mapSortField,
-    mapSortDir,
-  ]);
-
-  const mapTotalItems = filteredMappings.length;
-  const mapTotalPages = Math.max(1, Math.ceil(mapTotalItems / mapPageSize));
-  const safeMapPage = Math.min(mapPage, mapTotalPages);
-  const paginatedMappings = useMemo(() => {
-    const start = (safeMapPage - 1) * mapPageSize;
-    return filteredMappings.slice(start, start + mapPageSize);
-  }, [filteredMappings, safeMapPage, mapPageSize]);
+  const supplierFilterOptions = opsi.pemasok;
+  const formMapping = isCreatingMapping ? newMapping : editingMapping;
+  // Pemasok di form mapping: yang aktif + pemasok mapping saat ini (walau diarsipkan).
+  const opsiPemasokForm = opsi.pemasok.filter(
+    (p) => p.status === 'aktif' || p.id === formMapping?.pemasokId,
+  );
 
   // =========================================================================
   // HANDLERS MASTER PEMASOK
@@ -355,64 +346,96 @@ export default function ManajemenPemasok({
       setSupSortField(field);
       setSupSortDir('asc');
     }
+    setSupPage(1);
   };
 
   const openNewPemasokModal = () => {
-    const nextCode = `SUP-${String(170 + pemasokList.length).padStart(6, '0')}`;
-    setNewPemasok({
-      id: `sup-${Date.now()}`,
-      kode: nextCode,
-      nama: '',
-      jenis: 'Distributor',
-      telepon: '',
-      email: '',
-      alamat: '',
-      tempoHari: 30,
-      status: 'aktif',
-    });
+    setGalat({});
+    setNewPemasok(PEMASOK_KOSONG);
     setIsCreatingPemasok(true);
+  };
+
+  const keFormPemasok = (item: PemasokItem): PemasokForm => ({
+    id: item.id,
+    kode: item.kode,
+    nama: item.nama,
+    jenis: item.jenis,
+    telepon: item.telepon ?? '',
+    email: item.email ?? '',
+    alamat: item.alamat ?? '',
+    tempoHari: item.tempoHari,
+    status: item.status,
+  });
+
+  const tutupFormPemasok = () => {
+    setIsCreatingPemasok(false);
+    setEditingPemasok(null);
+    setGalat({});
+  };
+
+  const simpanFormPemasok = async (form: PemasokForm, id: string | null) => {
+    if (!form.nama.trim() || proses) return;
+    setProses(true);
+    setGalat({});
+    try {
+      const hasil = await simpanPemasok(id, {
+        kode: form.kode,
+        nama: form.nama,
+        jenis: form.jenis,
+        telepon: form.telepon,
+        email: form.email,
+        alamat: form.alamat,
+        tempoHari: form.tempoHari,
+        status: form.status,
+      });
+      tutupFormPemasok();
+      daftarPemasok.reload();
+      if (id) daftarMapping.reload();
+      beriTahu(id ? `Perubahan pemasok ${hasil.nama} disimpan.` : `Pemasok ${hasil.nama} (${hasil.kode}) ditambahkan.`);
+    } catch (err) {
+      const f = errorField(err);
+      setGalat(Object.keys(f).length ? f : { umum: pesanError(err, 'Gagal menyimpan pemasok.') });
+    } finally {
+      setProses(false);
+    }
   };
 
   const handleSaveNewPemasok = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPemasok.nama.trim()) return;
-    const created: PemasokItem = {
-      ...newPemasok,
-      nama: newPemasok.nama.trim(),
-      telepon: newPemasok.telepon?.trim() || null,
-      email: newPemasok.email?.trim() || null,
-    };
-    setPemasokList((prev) => [created, ...prev]);
-    onCreatePemasok?.(created);
-    setIsCreatingPemasok(false);
+    simpanFormPemasok(newPemasok, null);
   };
 
   const handleSaveEditPemasok = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingPemasok) return;
-    const updated: PemasokItem = {
-      ...editingPemasok,
-      telepon: editingPemasok.telepon?.trim() || null,
-      email: editingPemasok.email?.trim() || null,
-    };
-    setPemasokList((prev) =>
-      prev.map((item) => (item.id === updated.id ? updated : item)),
-    );
-    setMappings((prev) =>
-      prev.map((m) =>
-        m.pemasokId === updated.id ? { ...m, pemasokNama: updated.nama } : m,
-      ),
-    );
-    onUpdatePemasok?.(updated);
-    setEditingPemasok(null);
+    if (editingPemasok) simpanFormPemasok(editingPemasok, editingPemasok.id);
   };
 
   const handleArchivePemasok = (target: PemasokItem) => {
-    const updated: PemasokItem = { ...target, status: 'nonaktif' };
-    setPemasokList((prev) =>
-      prev.map((item) => (item.id === target.id ? updated : item)),
-    );
-    onArchivePemasok?.(updated);
+    setKonfirmasi({
+      judul: `Arsipkan ${target.nama}?`,
+      isi: (
+        <>
+          <p>Pemasok yang diarsipkan tidak bisa dipilih untuk mapping baru.</p>
+          {(target.jumlahMappingAktif ?? 0) > 0 && (
+            <p>
+              {target.jumlahMappingAktif} mapping produk aktif dari pemasok ini ikut dinonaktifkan. Aktifkan lagi lewat
+              Ubah bila pemasok dipakai kembali.
+            </p>
+          )}
+        </>
+      ),
+      label: 'Arsipkan',
+      bahaya: true,
+      jalankan: async () => {
+        const hasil = await ubahStatusPemasok(target.id, 'nonaktif');
+        daftarPemasok.reload();
+        daftarMapping.reload();
+        beriTahu(
+          `Pemasok ${target.nama} diarsipkan` +
+            (hasil.mappingDinonaktifkan > 0 ? `; ${hasil.mappingDinonaktifkan} mapping dinonaktifkan.` : '.'),
+        );
+      },
+    });
   };
 
   // =========================================================================
@@ -425,97 +448,149 @@ export default function ManajemenPemasok({
       setMapSortField(field);
       setMapSortDir('asc');
     }
+    setMapPage(1);
   };
 
   const openNewMappingModal = () => {
-    const defaultSup = pemasokList[0];
-    setNewMapping({
-      id: `map-${Date.now()}`,
-      produkNama: '',
-      kodeProduk: '',
-      pemasokId: defaultSup?.id ?? '',
-      pemasokNama: defaultSup?.nama ?? '',
-      hargaBeli: 0,
-      satuan: 'Tablet',
-      moq: 0,
-      leadTimeHari: 1,
-      status: 'aktif',
-    });
+    setGalat({});
+    const pemasokAwal = mapSupplierFilter !== 'all' ? mapSupplierFilter : opsi.pemasok.find((p) => p.status === 'aktif')?.id ?? '';
+    setNewMapping({ ...MAPPING_KOSONG, pemasokId: pemasokAwal });
     setIsCreatingMapping(true);
+  };
+
+  const keFormMapping = (item: ProductMappingItem): MappingForm => ({
+    id: item.id,
+    produkId: item.produkId,
+    produkNama: item.produkNama,
+    kodeProduk: item.kodeProduk,
+    satuanOpsi: [item.satuan],
+    pemasokId: item.pemasokId,
+    hargaBeli: item.hargaBeli,
+    satuan: item.satuan,
+    moq: item.moq,
+    leadTimeHari: item.leadTimeHari,
+    status: item.status,
+  });
+
+  // Saat mengubah mapping, lengkapi pilihan satuan dari Master Produk.
+  const bukaUbahMapping = (item: ProductMappingItem) => {
+    setGalat({});
+    setEditingMapping(keFormMapping(item));
+    cariProdukMapping(item.kodeProduk)
+      .then((hasil) => {
+        const p = hasil.find((x) => x.id === item.produkId);
+        if (!p) return;
+        setEditingMapping((m) =>
+          m && m.id === item.id
+            ? { ...m, satuanOpsi: p.satuan.includes(m.satuan) ? p.satuan : [m.satuan, ...p.satuan] }
+            : m,
+        );
+      })
+      .catch(() => undefined); // satuan saat ini tetap bisa dipakai
+  };
+
+  const setFormMapping = (ubah: Partial<MappingForm>) =>
+    isCreatingMapping
+      ? setNewMapping((m) => ({ ...m, ...ubah }))
+      : setEditingMapping((m) => (m ? { ...m, ...ubah } : m));
+
+  const tutupFormMapping = () => {
+    setIsCreatingMapping(false);
+    setEditingMapping(null);
+    setGalat({});
+  };
+
+  const simpanFormMapping = async (form: MappingForm, id: string | null) => {
+    if (proses) return;
+    if (!form.produkId) {
+      setGalat({ produkId: 'Pilih produk dari daftar Master Produk.' });
+      return;
+    }
+    setProses(true);
+    setGalat({});
+    try {
+      const hasil = await simpanMapping(id, {
+        pemasokId: Number(form.pemasokId),
+        produkId: Number(form.produkId),
+        satuan: form.satuan,
+        hargaBeli: form.hargaBeli,
+        moq: form.moq,
+        leadTimeHari: form.leadTimeHari,
+        status: form.status,
+      });
+      tutupFormMapping();
+      daftarMapping.reload();
+      daftarPemasok.reload();
+      beriTahu(id ? `Mapping ${hasil.produkNama} disimpan.` : `${hasil.produkNama} dipetakan ke ${hasil.pemasokNama}.`);
+    } catch (err) {
+      const f = errorField(err);
+      setGalat(Object.keys(f).length ? f : { umum: pesanError(err, 'Gagal menyimpan mapping.') });
+    } finally {
+      setProses(false);
+    }
   };
 
   const handleSaveNewMapping = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newMapping.produkNama.trim() || !newMapping.kodeProduk.trim()) return;
-    const matchedSup = pemasokList.find((p) => p.id === newMapping.pemasokId);
-    const created: ProductMappingItem = {
-      ...newMapping,
-      produkNama: newMapping.produkNama.trim(),
-      kodeProduk: newMapping.kodeProduk.trim().toUpperCase(),
-      pemasokNama: matchedSup?.nama ?? newMapping.pemasokNama,
-    };
-    setMappings((prev) => [created, ...prev]);
-    onCreateMapping?.(created);
-    setIsCreatingMapping(false);
+    simpanFormMapping(newMapping, null);
   };
 
   const handleSaveEditMapping = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingMapping) return;
-    const matchedSup = pemasokList.find(
-      (p) => p.id === editingMapping.pemasokId,
-    );
-    const updated: ProductMappingItem = {
-      ...editingMapping,
-      pemasokNama: matchedSup?.nama ?? editingMapping.pemasokNama,
-    };
-    setMappings((prev) =>
-      prev.map((item) => (item.id === updated.id ? updated : item)),
-    );
-    onUpdateMapping?.(updated);
-    setEditingMapping(null);
+    if (editingMapping) simpanFormMapping(editingMapping, editingMapping.id);
   };
 
   const handleDeleteMapping = (target: ProductMappingItem) => {
-    setMappings((prev) => prev.filter((item) => item.id !== target.id));
-    onDeleteMapping?.(target);
+    setKonfirmasi({
+      judul: 'Hapus mapping produk?',
+      isi: (
+        <p>
+          {target.produkNama} ({target.satuan}) dari {target.pemasokNama} akan dihapus. Gunakan status Nonaktif bila
+          hanya ingin menghentikan sementara.
+        </p>
+      ),
+      label: 'Hapus mapping',
+      bahaya: true,
+      jalankan: async () => {
+        await hapusMapping(target.id);
+        daftarMapping.reload();
+        daftarPemasok.reload();
+        beriTahu(`Mapping ${target.produkNama} dihapus.`);
+      },
+    });
   };
 
-  const handleExportMappingsCsv = () => {
-    const headers = [
-      'No',
-      'Produk',
-      'Kode Produk',
-      'Pemasok',
-      'Harga Beli',
-      'Satuan',
-      'MOQ',
-      'Status',
-    ];
-    const rows = filteredMappings.map((m, idx) => [
-      String(idx + 1),
-      `"${m.produkNama.replace(/"/g, '""')}"`,
-      m.kodeProduk,
-      `"${m.pemasokNama.replace(/"/g, '""')}"`,
-      String(m.hargaBeli),
-      m.satuan,
-      String(m.moq),
-      m.status === 'aktif' ? 'Aktif' : 'Nonaktif',
-    ]);
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join(
-      '\n',
-    );
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'mapping-produk-pemasok.csv';
-    link.click();
-    URL.revokeObjectURL(url);
+  const handleExportMappingsCsv = async () => {
+    try {
+      unduhBlob('mapping-produk-pemasok.csv', await eksporMapping(filterMapping));
+    } catch (err) {
+      beriTahu(pesanError(err, 'Gagal mengekspor mapping.'), true);
+    }
   };
 
   return (
     <div className="w-full h-full font-sans text-slate-700 space-y-4">
+      {umpanBalik && (
+        <div
+          role={umpanBalik.galat ? 'alert' : 'status'}
+          className={`rounded-xl border px-4 py-3 flex items-start justify-between gap-2.5 text-xs ${
+            umpanBalik.galat
+              ? 'border-rose-200 bg-rose-50 text-rose-700'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          <p>{umpanBalik.pesan}</p>
+          <button
+            type="button"
+            onClick={() => setUmpanBalik(null)}
+            aria-label="Tutup pesan"
+            className="shrink-0 rounded p-0.5 hover:bg-white/60 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* =====================================================================
           1. KARTU UTAMA TAB NAVIGASI, KPI & FILTER / TABEL
          ===================================================================== */}
@@ -694,7 +769,8 @@ export default function ManajemenPemasok({
                 <button
                   type="button"
                   onClick={openNewPemasokModal}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0077b6] hover:bg-[#00669e] active:bg-[#005787] text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+                  disabled={!bisaKelola}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0077b6] hover:bg-[#00669e] active:bg-[#005787] text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Pemasok Baru</span>
@@ -762,14 +838,18 @@ export default function ManajemenPemasok({
                   </tr>
                 </thead>
 
-                <tbody className="divide-y divide-slate-200/70 text-xs">
+                <tbody className={`divide-y divide-slate-200/70 text-xs${daftarPemasok.refreshing ? ' opacity-60 transition-opacity' : ' transition-opacity'}`}>
                   {paginatedPemasok.length === 0 ? (
                     <tr>
                       <td
                         colSpan={7}
                         className="py-12 px-4 text-center text-slate-400"
                       >
-                        Tidak ada data pemasok yang ditemukan.
+                        {daftarPemasok.loading
+                          ? 'Memuat pemasok…'
+                          : supSearch || supStatusFilter !== 'all'
+                            ? 'Tidak ada data pemasok yang ditemukan.'
+                            : 'Belum ada pemasok. Tambahkan lewat tombol Pemasok Baru.'}
                       </td>
                     </tr>
                   ) : (
@@ -796,7 +876,7 @@ export default function ManajemenPemasok({
                           {/* JENIS */}
                           <td className="px-4 py-4 align-middle whitespace-nowrap">
                             <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-slate-100/90 border border-slate-200/70 text-[11px] font-semibold text-slate-600">
-                              {item.jenis}
+                              {item.jenisLabel}
                             </span>
                           </td>
 
@@ -857,8 +937,12 @@ export default function ManajemenPemasok({
 
                               <button
                                 type="button"
-                                onClick={() => setEditingPemasok({ ...item })}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-[#0f3d56] transition-colors cursor-pointer"
+                                onClick={() => {
+                                  setGalat({});
+                                  setEditingPemasok(keFormPemasok(item));
+                                }}
+                                disabled={!bisaKelola}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-[#0f3d56] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 <Pencil className="w-3.5 h-3.5 text-slate-500" />
                                 <span>Ubah</span>
@@ -868,7 +952,8 @@ export default function ManajemenPemasok({
                                 <button
                                   type="button"
                                   onClick={() => handleArchivePemasok(item)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50/60 text-[11px] font-bold text-rose-600 transition-colors cursor-pointer"
+                                  disabled={!bisaKelola}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50/60 text-[11px] font-bold text-rose-600 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                   <Archive className="w-3.5 h-3.5 text-rose-500" />
                                   <span>Arsip</span>
@@ -890,8 +975,8 @@ export default function ManajemenPemasok({
                 <span>
                   {supTotalItems === 0
                     ? '0'
-                    : `${(safeSupPage - 1) * supPageSize + 1}–${Math.min(
-                        safeSupPage * supPageSize,
+                    : `${(safeSupPage - 1) * supPerPage + 1}–${Math.min(
+                        safeSupPage * supPerPage,
                         supTotalItems,
                       )}`}{' '}
                   dari{' '}
@@ -1130,7 +1215,8 @@ export default function ManajemenPemasok({
                 <button
                   type="button"
                   onClick={openNewMappingModal}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0077b6] hover:bg-[#00669e] active:bg-[#005787] text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+                  disabled={!bisaKelola}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0077b6] hover:bg-[#00669e] active:bg-[#005787] text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Mapping Baru</span>
@@ -1200,19 +1286,23 @@ export default function ManajemenPemasok({
                   </tr>
                 </thead>
 
-                <tbody className="divide-y divide-slate-200/70 text-xs">
+                <tbody className={`divide-y divide-slate-200/70 text-xs${daftarMapping.refreshing ? ' opacity-60 transition-opacity' : ' transition-opacity'}`}>
                   {paginatedMappings.length === 0 ? (
                     <tr>
                       <td
                         colSpan={9}
                         className="py-12 px-4 text-center text-slate-400"
                       >
-                        Tidak ada data mapping produk pemasok.
+                        {daftarMapping.loading
+                          ? 'Memuat mapping…'
+                          : mapSearch || mapStatusFilter !== 'all' || mapSupplierFilter !== 'all'
+                            ? 'Tidak ada mapping yang sesuai filter.'
+                            : 'Belum ada mapping produk pemasok. Tambahkan lewat tombol Mapping Baru.'}
                       </td>
                     </tr>
                   ) : (
                     paginatedMappings.map((item, idx) => {
-                      const rowNumber = (safeMapPage - 1) * mapPageSize + idx + 1;
+                      const rowNumber = (safeMapPage - 1) * mapPerPage + idx + 1;
 
                       return (
                         <tr
@@ -1248,6 +1338,9 @@ export default function ManajemenPemasok({
                               <span className="font-bold text-[#0f3d56]">
                                 {item.pemasokNama}
                               </span>
+                              {!item.pemasokAktif && (
+                                <span className="text-[10px] font-semibold text-rose-500">diarsipkan</span>
+                              )}
                             </div>
                           </td>
 
@@ -1293,9 +1386,10 @@ export default function ManajemenPemasok({
 
                               <button
                                 type="button"
-                                onClick={() => setEditingMapping({ ...item })}
+                                onClick={() => bukaUbahMapping(item)}
+                                disabled={!bisaKelola}
                                 aria-label={`Ubah ${item.produkNama}`}
-                                className="w-7 h-7 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 inline-flex items-center justify-center text-slate-600 transition-colors cursor-pointer"
+                                className="w-7 h-7 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 inline-flex items-center justify-center text-slate-600 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
@@ -1303,8 +1397,9 @@ export default function ManajemenPemasok({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteMapping(item)}
+                                disabled={!bisaKelola}
                                 aria-label={`Hapus ${item.produkNama}`}
-                                className="w-7 h-7 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 inline-flex items-center justify-center text-rose-500 transition-colors cursor-pointer"
+                                className="w-7 h-7 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 inline-flex items-center justify-center text-rose-500 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -1324,8 +1419,8 @@ export default function ManajemenPemasok({
                 <span>
                   {mapTotalItems === 0
                     ? '0'
-                    : `${(safeMapPage - 1) * mapPageSize + 1}–${Math.min(
-                        safeMapPage * mapPageSize,
+                    : `${(safeMapPage - 1) * mapPerPage + 1}–${Math.min(
+                        safeMapPage * mapPerPage,
                         mapTotalItems,
                       )}`}{' '}
                   dari{' '}
@@ -1518,6 +1613,7 @@ export default function ManajemenPemasok({
               <button
                 type="button"
                 onClick={() => setDetailPemasok(null)}
+                aria-label="Tutup"
                 className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1543,7 +1639,7 @@ export default function ManajemenPemasok({
                 <div>
                   <p className="text-[11px] font-bold text-slate-400">Jenis</p>
                   <p className="font-semibold text-slate-700 mt-0.5">
-                    {detailPemasok.jenis}
+                    {detailPemasok.jenisLabel}
                   </p>
                 </div>
                 <div>
@@ -1596,10 +1692,8 @@ export default function ManajemenPemasok({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setIsCreatingPemasok(false);
-                  setEditingPemasok(null);
-                }}
+                onClick={tutupFormPemasok}
+                aria-label="Tutup"
                 className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1612,131 +1706,94 @@ export default function ManajemenPemasok({
               }
               className="p-5 space-y-3.5"
             >
+              {(() => {
+                const f = isCreatingPemasok ? newPemasok : editingPemasok;
+                if (!f) return null;
+                const ubah = (u: Partial<PemasokForm>) =>
+                  isCreatingPemasok
+                    ? setNewPemasok({ ...newPemasok, ...u })
+                    : editingPemasok && setEditingPemasok({ ...editingPemasok, ...u });
+                return (
+                  <>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="pemasok-kode" className="block font-bold text-[#0f3d56] mb-1">
                     Kode Pemasok
                   </label>
                   <input
+                    id="pemasok-kode"
                     type="text"
-                    required
-                    value={
-                      isCreatingPemasok
-                        ? newPemasok.kode
-                        : editingPemasok?.kode ?? ''
-                    }
-                    onChange={(e) =>
-                      isCreatingPemasok
-                        ? setNewPemasok({ ...newPemasok, kode: e.target.value })
-                        : editingPemasok &&
-                          setEditingPemasok({
-                            ...editingPemasok,
-                            kode: e.target.value,
-                          })
-                    }
+                    required={!isCreatingPemasok}
+                    maxLength={20}
+                    value={f.kode}
+                    placeholder={isCreatingPemasok ? 'Otomatis (SUP-000001)' : undefined}
+                    onChange={(e) => ubah({ kode: e.target.value.toUpperCase() })}
                     className="w-full border border-slate-200 rounded-lg px-3 py-2 font-mono text-xs text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   />
+                  <GalatIsian pesan={galat.kode} />
                 </div>
 
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="pemasok-nama" className="block font-bold text-[#0f3d56] mb-1">
                     Nama Pemasok
                   </label>
                   <input
+                    id="pemasok-nama"
                     type="text"
                     required
-                    value={
-                      isCreatingPemasok
-                        ? newPemasok.nama
-                        : editingPemasok?.nama ?? ''
-                    }
-                    onChange={(e) =>
-                      isCreatingPemasok
-                        ? setNewPemasok({ ...newPemasok, nama: e.target.value })
-                        : editingPemasok &&
-                          setEditingPemasok({
-                            ...editingPemasok,
-                            nama: e.target.value,
-                          })
-                    }
+                    maxLength={150}
+                    value={f.nama}
+                    onChange={(e) => ubah({ nama: e.target.value })}
                     className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   />
+                  <GalatIsian pesan={galat.nama} />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="pemasok-jenis" className="block font-bold text-[#0f3d56] mb-1">
                     Jenis
                   </label>
                   <select
-                    value={
-                      isCreatingPemasok
-                        ? newPemasok.jenis
-                        : editingPemasok?.jenis ?? 'Distributor'
-                    }
-                    onChange={(e) => {
-                      const val = e.target.value as PemasokJenis;
-                      isCreatingPemasok
-                        ? setNewPemasok({ ...newPemasok, jenis: val })
-                        : editingPemasok &&
-                          setEditingPemasok({ ...editingPemasok, jenis: val });
-                    }}
+                    id="pemasok-jenis"
+                    value={f.jenis}
+                    onChange={(e) => ubah({ jenis: e.target.value as JenisPemasok })}
                     className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   >
-                    <option value="Produsen yang menjual langsung">
-                      Produsen yang menjual langsung
-                    </option>
-                    <option value="Distributor">Distributor</option>
-                    <option value="Pedagang Besar Farmasi">
-                      Pedagang Besar Farmasi
-                    </option>
+                    {opsi.jenis.map((j) => (
+                      <option key={j.value} value={j.value}>
+                        {j.label}
+                      </option>
+                    ))}
                   </select>
+                  <GalatIsian pesan={galat.jenis} />
                 </div>
 
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="pemasok-tempo" className="block font-bold text-[#0f3d56] mb-1">
                     Tempo (hari)
                   </label>
                   <input
+                    id="pemasok-tempo"
                     type="number"
                     min={0}
-                    value={
-                      isCreatingPemasok
-                        ? newPemasok.tempoHari
-                        : editingPemasok?.tempoHari ?? 0
-                    }
-                    onChange={(e) => {
-                      const val = Number(e.target.value) || 0;
-                      isCreatingPemasok
-                        ? setNewPemasok({ ...newPemasok, tempoHari: val })
-                        : editingPemasok &&
-                          setEditingPemasok({
-                            ...editingPemasok,
-                            tempoHari: val,
-                          });
-                    }}
+                    max={365}
+                    value={f.tempoHari}
+                    onChange={(e) => ubah({ tempoHari: Number(e.target.value) || 0 })}
                     className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs tabular-nums text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   />
+                  <GalatIsian pesan={galat.tempoHari} />
                 </div>
 
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="pemasok-status" className="block font-bold text-[#0f3d56] mb-1">
                     Status
                   </label>
                   <select
-                    value={
-                      isCreatingPemasok
-                        ? newPemasok.status
-                        : editingPemasok?.status ?? 'aktif'
-                    }
-                    onChange={(e) => {
-                      const val = e.target.value as PemasokStatus;
-                      isCreatingPemasok
-                        ? setNewPemasok({ ...newPemasok, status: val })
-                        : editingPemasok &&
-                          setEditingPemasok({ ...editingPemasok, status: val });
-                    }}
+                    id="pemasok-status"
+                    value={f.status}
+                    onChange={(e) => ubah({ status: e.target.value as PemasokStatus })}
                     className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   >
                     <option value="aktif">Aktif</option>
@@ -1747,75 +1804,74 @@ export default function ManajemenPemasok({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="pemasok-telepon" className="block font-bold text-[#0f3d56] mb-1">
                     No. Telepon
                   </label>
                   <input
-                    type="text"
-                    value={
-                      isCreatingPemasok
-                        ? newPemasok.telepon ?? ''
-                        : editingPemasok?.telepon ?? ''
-                    }
-                    onChange={(e) =>
-                      isCreatingPemasok
-                        ? setNewPemasok({
-                            ...newPemasok,
-                            telepon: e.target.value,
-                          })
-                        : editingPemasok &&
-                          setEditingPemasok({
-                            ...editingPemasok,
-                            telepon: e.target.value,
-                          })
-                    }
+                    id="pemasok-telepon"
+                    type="tel"
+                    maxLength={20}
+                    value={f.telepon}
+                    onChange={(e) => ubah({ telepon: e.target.value })}
                     className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   />
+                  <GalatIsian pesan={galat.telepon} />
                 </div>
 
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="pemasok-email" className="block font-bold text-[#0f3d56] mb-1">
                     Email
                   </label>
                   <input
+                    id="pemasok-email"
                     type="email"
-                    value={
-                      isCreatingPemasok
-                        ? newPemasok.email ?? ''
-                        : editingPemasok?.email ?? ''
-                    }
-                    onChange={(e) =>
-                      isCreatingPemasok
-                        ? setNewPemasok({
-                            ...newPemasok,
-                            email: e.target.value,
-                          })
-                        : editingPemasok &&
-                          setEditingPemasok({
-                            ...editingPemasok,
-                            email: e.target.value,
-                          })
-                    }
+                    maxLength={150}
+                    value={f.email}
+                    onChange={(e) => ubah({ email: e.target.value })}
                     className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   />
+                  <GalatIsian pesan={galat.email} />
                 </div>
               </div>
+
+              <div>
+                <label htmlFor="pemasok-alamat" className="block font-bold text-[#0f3d56] mb-1">
+                  Alamat
+                </label>
+                <textarea
+                  id="pemasok-alamat"
+                  rows={2}
+                  maxLength={255}
+                  value={f.alamat}
+                  onChange={(e) => ubah({ alamat: e.target.value })}
+                  className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
+                />
+                <GalatIsian pesan={galat.alamat} />
+              </div>
+                  </>
+                );
+              })()}
+
+              {galat.umum && (
+                <p role="alert" className="text-[11px] text-rose-600">
+                  {galat.umum}
+                </p>
+              )}
 
               <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsCreatingPemasok(false);
-                    setEditingPemasok(null);
-                  }}
+                  onClick={tutupFormPemasok}
                   className="px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-600 cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#0077b6] hover:bg-[#00669e] text-white font-bold cursor-pointer"
+                  disabled={proses}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0077b6] hover:bg-[#00669e] text-white font-bold cursor-pointer disabled:opacity-60"
                 >
+                  {proses && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Simpan
                 </button>
               </div>
@@ -1842,6 +1898,7 @@ export default function ManajemenPemasok({
               <button
                 type="button"
                 onClick={() => setDetailMapping(null)}
+                aria-label="Tutup"
                 className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1882,6 +1939,24 @@ export default function ManajemenPemasok({
                     {detailMapping.satuan} &middot; MOQ {detailMapping.moq}
                   </p>
                 </div>
+                <div>
+                  <p className="text-[11px] font-bold text-slate-400">
+                    Lead Time
+                  </p>
+                  <p className="font-semibold text-slate-700 mt-0.5 tabular-nums">
+                    {detailMapping.leadTimeHari !== null ? `${detailMapping.leadTimeHari} hari` : '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-bold text-slate-400">
+                    Status
+                  </p>
+                  <p className="font-semibold text-slate-700 mt-0.5">
+                    {detailMapping.status === 'aktif' ? 'Aktif' : 'Nonaktif'}
+                    {!detailMapping.pemasokAktif && ' (pemasok diarsipkan)'}
+                    {!detailMapping.produkAktif && ' (produk nonaktif)'}
+                  </p>
+                </div>
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex justify-end">
@@ -1917,10 +1992,8 @@ export default function ManajemenPemasok({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setIsCreatingMapping(false);
-                  setEditingMapping(null);
-                }}
+                onClick={tutupFormMapping}
+                aria-label="Tutup"
                 className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1933,196 +2006,162 @@ export default function ManajemenPemasok({
               }
               className="p-5 space-y-3.5"
             >
+              {formMapping && (
+                <>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-[#0f3d56] mb-1">
                     Nama Produk
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={
-                      isCreatingMapping
-                        ? newMapping.produkNama
-                        : editingMapping?.produkNama ?? ''
+                  <PilihProduk
+                    nilai={formMapping.produkNama}
+                    onKetik={(teks) =>
+                      setFormMapping({ produkNama: teks, produkId: '', kodeProduk: '', satuanOpsi: [], satuan: '' })
                     }
-                    onChange={(e) =>
-                      isCreatingMapping
-                        ? setNewMapping({
-                            ...newMapping,
-                            produkNama: e.target.value,
-                          })
-                        : editingMapping &&
-                          setEditingMapping({
-                            ...editingMapping,
-                            produkNama: e.target.value,
-                          })
+                    onPilih={(p) =>
+                      setFormMapping({
+                        produkId: p.id,
+                        produkNama: p.nama,
+                        kodeProduk: p.kode,
+                        satuanOpsi: p.satuan,
+                        satuan: p.satuan[0] ?? '',
+                      })
                     }
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   />
+                  <GalatIsian pesan={galat.produkId} />
                 </div>
 
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="mapping-kode" className="block font-bold text-[#0f3d56] mb-1">
                     Kode Produk
                   </label>
                   <input
+                    id="mapping-kode"
                     type="text"
-                    required
-                    value={
-                      isCreatingMapping
-                        ? newMapping.kodeProduk
-                        : editingMapping?.kodeProduk ?? ''
-                    }
-                    onChange={(e) =>
-                      isCreatingMapping
-                        ? setNewMapping({
-                            ...newMapping,
-                            kodeProduk: e.target.value,
-                          })
-                        : editingMapping &&
-                          setEditingMapping({
-                            ...editingMapping,
-                            kodeProduk: e.target.value,
-                          })
-                    }
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 font-mono text-xs text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
+                    readOnly
+                    value={formMapping.kodeProduk}
+                    placeholder="Terisi dari Master Produk"
+                    className="w-full border border-slate-200 bg-slate-50 rounded-lg px-3 py-2 font-mono text-xs text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="mapping-pemasok" className="block font-bold text-[#0f3d56] mb-1">
                     Pemasok
                   </label>
                   <select
-                    value={
-                      isCreatingMapping
-                        ? newMapping.pemasokId
-                        : editingMapping?.pemasokId ?? ''
-                    }
-                    onChange={(e) => {
-                      const sup = pemasokList.find(
-                        (p) => p.id === e.target.value,
-                      );
-                      isCreatingMapping
-                        ? setNewMapping({
-                            ...newMapping,
-                            pemasokId: e.target.value,
-                            pemasokNama: sup?.nama ?? '',
-                          })
-                        : editingMapping &&
-                          setEditingMapping({
-                            ...editingMapping,
-                            pemasokId: e.target.value,
-                            pemasokNama: sup?.nama ?? '',
-                          });
-                    }}
+                    id="mapping-pemasok"
+                    required
+                    value={formMapping.pemasokId}
+                    onChange={(e) => setFormMapping({ pemasokId: e.target.value })}
                     className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   >
-                    {pemasokList.map((sup) => (
+                    <option value="">Pilih pemasok</option>
+                    {opsiPemasokForm.map((sup) => (
                       <option key={sup.id} value={sup.id}>
-                        {sup.nama}
+                        {sup.status === 'aktif' ? sup.nama : `${sup.nama} (diarsipkan)`}
                       </option>
                     ))}
                   </select>
+                  <GalatIsian pesan={galat.pemasokId} />
                 </div>
 
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="mapping-harga" className="block font-bold text-[#0f3d56] mb-1">
                     Harga Beli (Rp)
                   </label>
                   <input
+                    id="mapping-harga"
                     type="number"
                     min={0}
+                    step="0.01"
                     required
-                    value={
-                      isCreatingMapping
-                        ? newMapping.hargaBeli
-                        : editingMapping?.hargaBeli ?? 0
-                    }
-                    onChange={(e) => {
-                      const val = Number(e.target.value) || 0;
-                      isCreatingMapping
-                        ? setNewMapping({ ...newMapping, hargaBeli: val })
-                        : editingMapping &&
-                          setEditingMapping({
-                            ...editingMapping,
-                            hargaBeli: val,
-                          });
-                    }}
+                    value={formMapping.hargaBeli}
+                    onChange={(e) => setFormMapping({ hargaBeli: Number(e.target.value) || 0 })}
                     className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs tabular-nums text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   />
+                  <GalatIsian pesan={galat.hargaBeli} />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="mapping-satuan" className="block font-bold text-[#0f3d56] mb-1">
                     Satuan
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={
-                      isCreatingMapping
-                        ? newMapping.satuan
-                        : editingMapping?.satuan ?? ''
-                    }
-                    onChange={(e) =>
-                      isCreatingMapping
-                        ? setNewMapping({ ...newMapping, satuan: e.target.value })
-                        : editingMapping &&
-                          setEditingMapping({
-                            ...editingMapping,
-                            satuan: e.target.value,
-                          })
-                    }
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
-                  />
+                  {formMapping.satuanOpsi.length > 0 ? (
+                    <select
+                      id="mapping-satuan"
+                      required
+                      value={formMapping.satuan}
+                      onChange={(e) => setFormMapping({ satuan: e.target.value })}
+                      className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
+                    >
+                      {formMapping.satuanOpsi.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      id="mapping-satuan"
+                      type="text"
+                      required
+                      maxLength={30}
+                      value={formMapping.satuan}
+                      placeholder={formMapping.produkId ? 'Mis. Box' : 'Pilih produk dulu'}
+                      onChange={(e) => setFormMapping({ satuan: e.target.value })}
+                      className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
+                    />
+                  )}
+                  <GalatIsian pesan={galat.satuan} />
                 </div>
 
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="mapping-moq" className="block font-bold text-[#0f3d56] mb-1">
                     MOQ
                   </label>
                   <input
+                    id="mapping-moq"
                     type="number"
                     min={0}
-                    value={
-                      isCreatingMapping
-                        ? newMapping.moq
-                        : editingMapping?.moq ?? 0
-                    }
-                    onChange={(e) => {
-                      const val = Number(e.target.value) || 0;
-                      isCreatingMapping
-                        ? setNewMapping({ ...newMapping, moq: val })
-                        : editingMapping &&
-                          setEditingMapping({ ...editingMapping, moq: val });
-                    }}
+                    value={formMapping.moq}
+                    onChange={(e) => setFormMapping({ moq: Number(e.target.value) || 0 })}
                     className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs tabular-nums text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   />
+                  <GalatIsian pesan={galat.moq} />
                 </div>
 
                 <div>
-                  <label className="block font-bold text-[#0f3d56] mb-1">
+                  <label htmlFor="mapping-lead" className="block font-bold text-[#0f3d56] mb-1">
+                    Lead Time (hari)
+                  </label>
+                  <input
+                    id="mapping-lead"
+                    type="number"
+                    min={0}
+                    max={365}
+                    value={formMapping.leadTimeHari ?? ''}
+                    placeholder="Opsional"
+                    onChange={(e) =>
+                      setFormMapping({ leadTimeHari: e.target.value === '' ? null : Number(e.target.value) || 0 })
+                    }
+                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs tabular-nums text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
+                  />
+                  <GalatIsian pesan={galat.leadTimeHari} />
+                </div>
+
+                <div>
+                  <label htmlFor="mapping-status" className="block font-bold text-[#0f3d56] mb-1">
                     Status
                   </label>
                   <select
-                    value={
-                      isCreatingMapping
-                        ? newMapping.status
-                        : editingMapping?.status ?? 'aktif'
-                    }
-                    onChange={(e) => {
-                      const val = e.target.value as PemasokStatus;
-                      isCreatingMapping
-                        ? setNewMapping({ ...newMapping, status: val })
-                        : editingMapping &&
-                          setEditingMapping({ ...editingMapping, status: val });
-                    }}
+                    id="mapping-status"
+                    value={formMapping.status}
+                    onChange={(e) => setFormMapping({ status: e.target.value as PemasokStatus })}
                     className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-[#0f3d56] focus:outline-none focus:border-[#009bb8]"
                   >
                     <option value="aktif">Aktif</option>
@@ -2130,28 +2169,43 @@ export default function ManajemenPemasok({
                   </select>
                 </div>
               </div>
+                </>
+              )}
+
+              {galat.umum && (
+                <p role="alert" className="text-[11px] text-rose-600">
+                  {galat.umum}
+                </p>
+              )}
 
               <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsCreatingMapping(false);
-                    setEditingMapping(null);
-                  }}
+                  onClick={tutupFormMapping}
                   className="px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-600 cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#0077b6] hover:bg-[#00669e] text-white font-bold cursor-pointer"
+                  disabled={proses}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0077b6] hover:bg-[#00669e] text-white font-bold cursor-pointer disabled:opacity-60"
                 >
+                  {proses && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Simpan Mapping
                 </button>
               </div>
             </form>
           </div>
         </div>
+      )}
+
+      {konfirmasi && (
+        <DialogKonfirmasi
+          k={konfirmasi}
+          onTutup={() => setKonfirmasi(null)}
+          onGalat={(p) => beriTahu(p, true)}
+        />
       )}
     </div>
   );

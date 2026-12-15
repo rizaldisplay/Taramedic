@@ -7,8 +7,22 @@ export type PaperWidth = 58 | 80;
 
 export type PrinterStatus = 'idle' | 'pairing' | 'connecting' | 'connected' | 'error';
 
-/** Jalur koneksi ke printer thermal. */
-export type PrinterTransportType = 'bluetooth' | 'usb';
+/**
+ * Jalur koneksi ke printer thermal. `browser` = dialog cetak sistem operasi (window.print),
+ * tanpa ESC/POS; dipakai bila printer hanya terpasang lewat antrean cetak OS.
+ */
+export type PrinterTransportType = 'bluetooth' | 'usb' | 'browser';
+
+/** Identitas perangkat untuk dialog pemilihan (Pengaturan > Printer & Thermal). */
+export interface PrinterIdentity {
+  /** Heksadesimal hingga 4 digit, boleh berawalan 0x. Kosong = tanpa filter. */
+  usbVendorId: string;
+  usbProductId: string;
+  /** UUID GATT service printer BLE. */
+  bleServiceUuid: string;
+  /** UUID characteristic tulis; kosong = cari otomatis characteristic yang bisa ditulis. */
+  bleCharacteristicUuid: string;
+}
 
 /** Perangkat yang sudah dipasangkan (disimpan per jenis koneksi). */
 export interface PairedDevice {
@@ -68,11 +82,14 @@ export interface InstitutionConfig {
 
 export interface EncodeReceiptOptions extends InstitutionConfig {
   paperWidth?: PaperWidth;
+  /** Kirim perintah potong kertas di akhir struk (default true). */
+  autoCut?: boolean;
 }
 
 /** Shape persisted to localStorage under STORAGE_KEY (see useReceiptPrinter). */
-export interface StoredPrinterPrefs {
+export interface StoredPrinterPrefs extends PrinterIdentity {
   paperWidth: PaperWidth;
+  autoCut: boolean;
   /** Jalur koneksi yang sedang dipilih. */
   transport: PrinterTransportType;
   /** Printer terakhir yang dipasangkan, terpisah untuk Bluetooth dan USB. */

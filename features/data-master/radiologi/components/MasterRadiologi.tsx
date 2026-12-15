@@ -9,10 +9,11 @@ import { CATALOG_TABS, type RadiologyCatalogTabKey } from './katalogTabs';
 import { KARTU } from './tampilan';
 import KatalogRadiologi, { type Notice } from './KatalogRadiologi';
 import OperasionalRadiologi from './OperasionalRadiologi';
+import { isPengelola } from '@/types/role';
 
 /** Master Data Radiologi: katalog + pemetaan SATUSEHAT + konfigurasi operasional. */
 export default function MasterDataRadiologi() {
-  const bisaKelola = useAppSelector((s) => !!s.auth.user?.roles?.includes('admin'));
+  const bisaKelola = useAppSelector((s) => isPengelola(s.auth.user?.roles));
   const [activeCatalogTab, setActiveCatalogTab] = useState<RadiologyCatalogTabKey>('pemeriksaan');
   const [opsi, setOpsi] = useState<OpsiRadiologi | null>(null);
   const [ringkasan, setRingkasan] = useState<RingkasanRadiologi | null>(null);

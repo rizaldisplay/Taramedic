@@ -59,6 +59,7 @@ import {
   tombolUtamaClass,
   type Notice,
 } from './tampilanLab';
+import { isPengelola } from '@/types/role';
 
 export type LabMasterTabKey = 'item' | 'paket' | 'kategori' | 'spesimen' | 'loinc';
 export type { LabStatusKey, PemeriksaanLab } from '@/types/domain/laboratorium';
@@ -145,7 +146,7 @@ function ringkasImpor(h: HasilImporLab): string {
 
 export default function MasterPemeriksaanLaboratorium() {
   // Tombol ubah hanya untuk admin; backend tetap menegakkan izin.
-  const bisaKelola = useAppSelector((s) => !!s.auth.user?.roles?.includes('admin'));
+  const bisaKelola = useAppSelector((s) => isPengelola(s.auth.user?.roles));
 
   const [activeTab, setActiveTab] = useState<LabMasterTabKey>('item');
   const [ringkasan, setRingkasan] = useState<RingkasanLab | null>(null);

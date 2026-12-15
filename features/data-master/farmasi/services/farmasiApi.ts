@@ -3,6 +3,7 @@ import { api } from '@/services/api';
 import type {
   DetailSatuSehatProduk,
   Halaman,
+  HasilImporFarmasi,
   JenisReferensiFarmasi,
   OpsiFarmasi,
   OpsiProdukTarif,
@@ -205,6 +206,31 @@ export interface FilterRiwayat {
 export async function fetchRiwayatTarif(f: FilterRiwayat): Promise<Halaman<RiwayatTarifFarmasi>> {
   const { data } = await api.get<Halaman<RiwayatTarifFarmasi>>(`${BASE}/tarif/riwayat`, {
     params: bersih({ q: f.q?.trim(), jenisPerubahan: f.jenisPerubahan, page: f.page, limit: f.limit }),
+  });
+  return data;
+}
+
+// ── Impor / ekspor CSV ──
+export async function imporProduk(kelas: 'Obat' | 'BMHP', rows: Record<string, unknown>[]): Promise<HasilImporFarmasi> {
+  return (await api.post<Respons<HasilImporFarmasi>>(`${BASE}/produk/import`, { kelas, rows })).data.data;
+}
+
+export async function eksporProduk(f: { q?: string; kelas?: string; status?: string; kelompok: 'obat' | 'bmhp' }): Promise<Blob> {
+  const { data } = await api.get<Blob>(`${BASE}/produk/ekspor`, {
+    params: bersih({ q: f.q?.trim(), kelas: f.kelas, status: f.status, kelompok: f.kelompok }),
+    responseType: 'blob',
+  });
+  return data;
+}
+
+export async function imporTarif(rows: Record<string, unknown>[]): Promise<HasilImporFarmasi> {
+  return (await api.post<Respons<HasilImporFarmasi>>(`${BASE}/tarif/import`, { rows })).data.data;
+}
+
+export async function eksporTarif(f: { q?: string; penjamin?: string; status?: string }): Promise<Blob> {
+  const { data } = await api.get<Blob>(`${BASE}/tarif/ekspor`, {
+    params: bersih({ q: f.q?.trim(), penjamin: f.penjamin, status: f.status }),
+    responseType: 'blob',
   });
   return data;
 }

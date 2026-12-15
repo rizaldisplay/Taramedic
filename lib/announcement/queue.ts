@@ -250,8 +250,8 @@ export const markDisplayAudioUnlocked = (): void => {
  * Browser hanya mengizinkan audio setelah ada klik PADA HALAMAN INI. Dulu status
  * "sudah dibuka" dipulihkan dari sessionStorage, sehingga setelah TV di-refresh
  * layar langsung tampil tanpa tombol Mulai tetapi suaranya diblokir browser
- * (senyap). Sekarang hanya `?autostart=1` (browser kiosk dengan autoplay diizinkan)
- * yang melewati tombol Mulai.
+ * (senyap). Sekarang kunci hanya dibuka bila `autostart` (QueueBoard mendeteksi izin
+ * autoplay browser / `?autostart=1`) atau setelah sentuhan pertama pada papan.
  */
 export const restoreDisplayAudioUnlockState = (autostart = false): boolean => {
     if (typeof window === 'undefined') {

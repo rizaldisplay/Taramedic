@@ -230,6 +230,7 @@ const MENU_SECTIONS: NavSection[] = [
           { label: "Printer & Thermal", href: "/settings/printer-thermal" },
           { label: "Metode Pembayaran", href: "/settings/metode-pembayaran" },
           { label: "Manajemen Perangkat Publik", href: "/settings/manajemen-perangkat-publik" },
+          { label: "Manajemen Perangkat Pegawai", href: "/settings/manajemen-perangkat-pegawai" },
         ],
       },
     ],

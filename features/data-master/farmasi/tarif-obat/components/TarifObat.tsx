@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowRight,
@@ -24,8 +24,11 @@ import { Modal } from '../../components/Modal';
 import { Notice, type NoticeState } from '../../components/Notice';
 import { RowActionMenu } from '../../components/RowActionMenu';
 import { kelasMemuatUlang, useDebouncedValue, useServerList } from '../../components/useServerList';
+import { KOLOM_TARIF, bacaCsv, imporBertahap, ringkasImpor, templateTarif, unduhBlob } from '../../services/csvFarmasi';
 import {
+  eksporTarif,
   fetchOpsiProduk,
+  imporTarif,
   fetchRiwayatTarif,
   fetchTarif,
   pesanError,
@@ -189,19 +192,13 @@ function riwayatDariApi(h: RiwayatTarifFarmasi): TariffHistoryItem {
   };
 }
 
-export default function TarifObatFarmasi({
-  onTemplateClick,
-  onEksporClick,
-  onImporClick,
-}: {
-  onTemplateClick?: () => void;
-  onEksporClick?: (items: DrugTariffItem[]) => void;
-  onImporClick?: () => void;
-} = {}) {
+export default function TarifObatFarmasi() {
   const [notice, setNotice] = useState<NoticeState | null>(null);
   const tutupNotice = useCallback(() => setNotice(null), []);
   const [saving, setSaving] = useState(false);
   const [masterObat, setMasterObat] = useState<OpsiProdukTarif[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [sibukCsv, setSibukCsv] = useState(false);
 
   // Filter & Pagination State — Tabel Tarif Utama
   const [searchQuery, setSearchQuery] = useState('');
@@ -300,7 +297,6 @@ export default function TarifObatFarmasi({
     (text) => setNotice({ type: 'error', text }),
   );
   const paginatedTariffs = tarifList.items;
-  const filteredTariffs = paginatedTariffs;
   const totalCount = tarifList.meta.totalData;
   const safePage = Math.min(currentPage, Math.max(1, tarifList.meta.lastPage));
 
@@ -371,6 +367,58 @@ export default function TarifObatFarmasi({
     const found = masterObatList.find((p) => p.id === id);
     if (found?.defaultUnit) {
       setFormSatuan(found.defaultUnit);
+    }
+  };
+
+  // ── Template, ekspor & impor CSV ──
+  const handleTemplate = () => unduhBlob('template-tarif-obat.csv', templateTarif());
+
+  /** Ekspor dibuat server, mengikuti pencarian & filter penjamin/status yang aktif. */
+  const handleEkspor = async () => {
+    if (sibukCsv) return;
+    setSibukCsv(true);
+    setNotice({ type: 'info', text: 'Menyiapkan file ekspor…' });
+    try {
+      unduhBlob('tarif-obat.csv', await eksporTarif({ q, penjamin: penjaminApi, status: statusApi }));
+      setNotice({ type: 'success', text: 'File ekspor diunduh.' });
+    } catch (err) {
+      setNotice({ type: 'error', text: pesanError(err, 'Gagal mengekspor data.') });
+    } finally {
+      setSibukCsv(false);
+    }
+  };
+
+  /** Kunci baris = kode obat + penjamin + satuan + berlaku mulai: sama -> diubah, selain itu tarif baru. */
+  const handleImpor = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || sibukCsv) return;
+
+    const { rows, headerValid } = bacaCsv(await file.text(), KOLOM_TARIF, ['kode_obat']);
+    if (!headerValid || rows.length === 0) {
+      setNotice({
+        type: 'error',
+        text: 'File tidak dapat dibaca. Gunakan header sesuai template (kode_obat, penjamin, satuan, tarif, …).',
+      });
+      return;
+    }
+
+    setSibukCsv(true);
+    try {
+      const hasil = await imporBertahap(rows, imporTarif, (n, total) =>
+        setNotice({ type: 'info', text: `Mengimpor ${n} / ${total} baris…` }),
+      );
+      setNotice({
+        type: hasil.gagal.length ? 'error' : 'success',
+        text: `Impor selesai: ${ringkasImpor(hasil)}.`,
+        detail: hasil.gagal.slice(0, 50).map((g) => `Baris ${g.baris}${g.kode ? ` (${g.kode})` : ''}: ${g.pesan}`),
+      });
+    } catch (err) {
+      setNotice({ type: 'error', text: `Impor berhenti: ${pesanError(err)}` });
+    } finally {
+      setSibukCsv(false);
+      setHistoryPage(1);
+      muatUlangSemua();
     }
   };
 
@@ -471,14 +519,14 @@ export default function TarifObatFarmasi({
               dipakai untuk BPJS atau Asuransi.
             </p>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Template dan ekspor mengikuti hasil filter yang aktif.
+              Ekspor mengikuti hasil filter yang aktif; impor memperbarui tarif dengan kode obat, penjamin, satuan, dan tanggal mulai yang sama.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onTemplateClick}
+              onClick={handleTemplate}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200/90 hover:bg-[#e6f6f9]/60 hover:border-[#bfe6ee] text-xs font-bold text-slate-700 hover:text-[#007389] transition-colors cursor-pointer"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-[#008ba6]" />
@@ -487,8 +535,9 @@ export default function TarifObatFarmasi({
 
             <button
               type="button"
-              onClick={() => onEksporClick?.(filteredTariffs)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200/90 hover:bg-[#e6f6f9]/60 hover:border-[#bfe6ee] text-xs font-bold text-slate-700 hover:text-[#007389] transition-colors cursor-pointer"
+              onClick={handleEkspor}
+              disabled={sibukCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200/90 hover:bg-[#e6f6f9]/60 hover:border-[#bfe6ee] text-xs font-bold text-slate-700 hover:text-[#007389] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
             >
               <Download className="w-3.5 h-3.5 text-[#008ba6]" />
               <span>Ekspor Data</span>
@@ -496,12 +545,22 @@ export default function TarifObatFarmasi({
 
             <button
               type="button"
-              onClick={onImporClick}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200/90 hover:bg-[#e6f6f9]/60 hover:border-[#bfe6ee] text-xs font-bold text-slate-700 hover:text-[#007389] transition-colors cursor-pointer"
+              onClick={() => !sibukCsv && fileInputRef.current?.click()}
+              disabled={sibukCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200/90 hover:bg-[#e6f6f9]/60 hover:border-[#bfe6ee] text-xs font-bold text-slate-700 hover:text-[#007389] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
             >
               <Upload className="w-3.5 h-3.5 text-[#008ba6]" />
               <span>Impor</span>
             </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              aria-hidden="true"
+              tabIndex={-1}
+              onChange={handleImpor}
+            />
           </div>
         </div>
 

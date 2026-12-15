@@ -172,7 +172,6 @@ export function validatePenempatan(f: PenempatanForm): FormErrors<PenempatanForm
   const e: FormErrors<PenempatanForm> = {};
   req(f, 'fasyankes', 'Fasyankes', e);
   req(f, 'poli', 'Unit/Poli', e);
-  req(f, 'ruangan', 'Lokasi/Ruangan', e);
   req(f, 'peran', 'Peran', e);
   cekTanggal(f, 'tanggalMulai', 'Tanggal mulai', e, true);
   cekTanggal(f, 'tanggalBerakhir', 'Tanggal berakhir', e, false);

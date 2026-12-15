@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { headerPerangkat } from '@/lib/perangkat-publik/perangkatApi';
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
 import { StatusPasien, JenisPenjamin, PrinterStatus } from '@/types/common'; // Sesuaikan path
 import { TicketData } from '@/types/kiosk';
@@ -35,7 +36,10 @@ export const submitPendaftaranKiosk = createAsyncThunk(
 
       const response = await fetch(`${API_BASE_URL}/antrean/daftar`, {
         method: 'POST',
+        // Cookie HttpOnly perangkat (Manajemen Perangkat Publik) ikut terkirim.
+        credentials: 'include',
         headers: { 
+          ...headerPerangkat(),
           'Content-Type': 'application/json',
           'Accept': 'application/json' 
         },

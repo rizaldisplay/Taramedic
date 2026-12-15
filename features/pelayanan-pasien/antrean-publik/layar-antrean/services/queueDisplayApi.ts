@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { headerPerangkat } from '@/lib/perangkat-publik/perangkatApi';
 import { api, API_BASE_URL } from '@/services/api';
 import {
   DEFAULT_CONFIG,
@@ -72,8 +73,9 @@ export async function saveDisplayConfig(config: QueueDisplayConfig): Promise<voi
 export async function fetchPublicDisplayConfig(unitId: string | null): Promise<PublicQueueDisplayConfig> {
   const query = unitId ? `?unit=${encodeURIComponent(unitId)}` : '';
   const response = await fetch(`${API_BASE_URL}/queue-display/config${query}`, {
-    headers: { Accept: 'application/json' },
+    headers: { Accept: 'application/json', ...headerPerangkat() },
     cache: 'no-store',
+    credentials: 'include', // cookie HttpOnly perangkat publik
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const { data } = (await response.json()) as { data: PublicQueueDisplayConfig };
@@ -93,8 +95,9 @@ export interface PublicDisplayBoard {
 export async function fetchPublicDisplayBoard(unitId: string | null): Promise<PublicDisplayBoard> {
   const query = unitId ? `?unit=${encodeURIComponent(unitId)}` : '';
   const response = await fetch(`${API_BASE_URL}/queue-display/board${query}`, {
-    headers: { Accept: 'application/json' },
+    headers: { Accept: 'application/json', ...headerPerangkat() },
     cache: 'no-store',
+    credentials: 'include', // cookie HttpOnly perangkat publik
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const { data } = (await response.json()) as { data: PublicDisplayBoard };
@@ -124,8 +127,9 @@ export interface PublicDoctorSchedule {
 export async function fetchPublicDoctorSchedule(unitId: string | null): Promise<PublicDoctorSchedule> {
   const query = unitId ? `?unit=${encodeURIComponent(unitId)}` : '';
   const response = await fetch(`${API_BASE_URL}/queue-display/doctor-schedule${query}`, {
-    headers: { Accept: 'application/json' },
+    headers: { Accept: 'application/json', ...headerPerangkat() },
     cache: 'no-store',
+    credentials: 'include', // cookie HttpOnly perangkat publik
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return (await response.json()) as PublicDoctorSchedule;

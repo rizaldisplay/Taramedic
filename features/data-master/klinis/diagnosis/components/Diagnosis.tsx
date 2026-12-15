@@ -54,6 +54,7 @@ export type {
   Icd10SortFieldKey,
   Icd10StatusKey,
 } from '@/types/domain/diagnosis';
+import { isPengelola } from '@/types/role';
 
 const TEMPLATE_CSV =
   'kode,terminologi,versi,diagnosis,definisi,status\n' +
@@ -108,7 +109,7 @@ function ringkasImpor(h: HasilImporDiagnosis): string {
 export default function MasterDiagnosisIcd10() {
   // Tombol ubah hanya untuk admin; backend tetap menegakkan izin.
   const bisaKelola = useAppSelector(
-    (s) => !!s.auth.user?.roles?.includes('admin'),
+    (s) => isPengelola(s.auth.user?.roles),
   );
 
   const [diagnoses, setDiagnoses] = useState<Icd10DiagnosisItem[]>([]);

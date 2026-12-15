@@ -1,865 +1,914 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  Check,
-  ChevronDown,
-  ChevronLeft,
+  Building2,
   ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  DoorOpen,
   Download,
-  Eraser,
-  MoreVertical,
-  Pencil,
+  FileSpreadsheet,
+  Layers,
+  Loader2,
+  MapPin,
   Plus,
   Power,
+  RefreshCw,
   Search,
-  Trash2,
+  Stethoscope,
   Upload,
   X,
 } from 'lucide-react';
+import type { KeterkaitanLokasi, LokasiItem, LokasiOptions, RingkasanLokasi, StatusLokasi, TipeLokasi } from '@/types/domain/lokasiPelayanan';
+import { Notice, type NoticeState } from '@/features/data-master/farmasi/components/Notice';
+import { useDebouncedValue } from '@/features/data-master/farmasi/components/useServerList';
+import {
+  eksporLokasi,
+  errorField,
+  fetchKeterkaitanLokasi,
+  fetchOpsiLokasi,
+  fetchPohonLokasi,
+  imporLokasi,
+  pesanError,
+  simpanLokasi,
+  ubahStatusLokasi,
+  type PayloadLokasi,
+} from '../services/lokasiPelayananApi';
+import { bacaCsv, KOLOM_LOKASI, MAKS_BARIS_IMPOR, templateLokasi, unduhBlob } from '../services/csvLokasiPelayanan';
+import { DialogKonfirmasi, Isian, kelasFokus, kelasInput, kelasTombolSekunder, kelasTombolUtama, PilAktif, Pilihan, type Konfirmasi } from '../../shared/ui';
 
-export type LocationStatusKey = 'aktif' | 'nonaktif';
+/* =============================================================================
+ * Lokasi Pelayanan = tempat fisik (Gedung › Lantai › Ruang). Ditampilkan sebagai denah berjenjang,
+ * bukan tabel datar, karena hubungan induk–turunan adalah inti datanya. Pola lain (drawer Kelola,
+ * dialog konfirmasi, CSV) sama dengan Unit & Poli.
+ * ========================================================================== */
 
-export interface ServiceLocationItem {
-  id: string;
-  kode: string;
-  nama: string;
-  deskripsi?: string;
-  parentLocation?: string;
-  status: LocationStatusKey;
-}
+const URUTAN_TIPE: TipeLokasi[] = ['Gedung', 'Lantai', 'Ruang', 'Area Lainnya'];
 
-const DEFAULT_SERVICE_LOCATIONS: ServiceLocationItem[] = [
-  {
-    id: 'loc-1',
-    kode: 'GEDUNG-UTAMA',
-    nama: 'Gedung Utama',
-    deskripsi: 'Gedung Utama',
-    parentLocation: 'Klinik',
-    status: 'aktif',
-  },
-  {
-    id: 'loc-2',
-    kode: 'PU',
-    nama: 'Poli Umum',
-    deskripsi: 'Poli Umum',
-    status: 'aktif',
-  },
-  {
-    id: 'loc-3',
-    kode: 'RUANG-FARMASI',
-    nama: 'Ruang Farmasi',
-    parentLocation: 'Gedung Utama',
-    status: 'aktif',
-  },
-  {
-    id: 'loc-4',
-    kode: 'RUANG-POLI-ANAK',
-    nama: 'Ruang Poli Anak',
-    parentLocation: 'Gedung Utama',
-    status: 'aktif',
-  },
+const GAYA_TIPE: Record<TipeLokasi, { ikon: React.ElementType; ubin: string; satuan: string; ket: string }> = {
+  Gedung: { ikon: Building2, ubin: 'bg-[#0f3d56] text-white', satuan: 'gedung', ket: 'Bangunan. Hanya pengelompokan, tidak dipilih saat kunjungan.' },
+  Lantai: { ikon: Layers, ubin: 'bg-[#e6f6f9] text-[#00708a]', satuan: 'lantai', ket: 'Lantai di dalam gedung. Hanya pengelompokan.' },
+  Ruang: { ikon: DoorOpen, ubin: 'bg-emerald-50 text-emerald-700', satuan: 'ruang', ket: 'Tempat pasien dilayani. Bisa dikaitkan ke satu unit/poli.' },
+  'Area Lainnya': { ikon: MapPin, ubin: 'bg-amber-50 text-amber-700', satuan: 'area', ket: 'Area di luar ruang, mis. lobi, ruang tunggu, parkir.' },
+};
+
+/** Tipe yang biasanya dipakai untuk turunan baru. */
+const TIPE_ANAK: Record<TipeLokasi, TipeLokasi> = { Gedung: 'Lantai', Lantai: 'Ruang', Ruang: 'Ruang', 'Area Lainnya': 'Ruang' };
+
+const FILTER_STATUS: { value: StatusLokasi | ''; label: string }[] = [
+  { value: '', label: 'Semua' },
+  { value: 'Aktif', label: 'Aktif' },
+  { value: 'Nonaktif', label: 'Nonaktif' },
 ];
 
-function generateLocationCode(name: string): string {
-  const cleaned = name
+const REGEX_KODE = /^[A-Z0-9][A-Z0-9-]{1,29}$/;
+
+const saranKode = (nama: string) =>
+  nama
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return cleaned || `LOK-${Date.now().toString().slice(-4)}`;
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 30);
+
+const urutNama = (a: LokasiItem, b: LokasiItem) => a.nama.localeCompare(b.nama, 'id', { numeric: true, sensitivity: 'base' });
+
+/* -------------------------------------------------------------------------- */
+/* Pohon                                                                       */
+/* -------------------------------------------------------------------------- */
+
+interface Simpul {
+  item: LokasiItem;
+  anak: Simpul[];
 }
 
-export default function MasterLokasiPelayanan({
-  initialLocations = DEFAULT_SERVICE_LOCATIONS,
-  onAddLocation,
-  onUpdateLocation,
-  onDeleteLocation,
+function susunPohon(items: LokasiItem[]) {
+  const peta = new Map<number, Simpul>();
+  items.forEach((item) => peta.set(item.id, { item, anak: [] }));
+  const akar: Simpul[] = [];
+  [...items].sort(urutNama).forEach((item) => {
+    const s = peta.get(item.id)!;
+    const induk = item.indukId ? peta.get(Number(item.indukId)) : undefined;
+    // Induk yang tidak ada (data rusak) atau siklus → tampil di tingkat teratas.
+    if (induk && induk !== s) induk.anak.push(s);
+    else akar.push(s);
+  });
+  return { akar, peta };
+}
+
+/** Id seluruh turunan sebuah simpul. */
+function idTurunan(s: Simpul, hasil = new Set<number>()): Set<number> {
+  for (const a of s.anak) {
+    if (hasil.has(a.item.id)) continue;
+    hasil.add(a.item.id);
+    idTurunan(a, hasil);
+  }
+  return hasil;
+}
+
+/** Jumlah turunan per tipe, mis. "2 lantai, 12 ruang". */
+function ringkasTurunan(s: Simpul): string {
+  const n: Partial<Record<TipeLokasi, number>> = {};
+  const jalan = (x: Simpul, lihat: Set<number>) =>
+    x.anak.forEach((a) => {
+      if (lihat.has(a.item.id)) return;
+      lihat.add(a.item.id);
+      n[a.item.tipe] = (n[a.item.tipe] ?? 0) + 1;
+      jalan(a, lihat);
+    });
+  jalan(s, new Set());
+  return URUTAN_TIPE.filter((t) => n[t])
+    .map((t) => `${n[t]} ${GAYA_TIPE[t].satuan}`)
+    .join(', ');
+}
+
+/** "Gedung Utama › Lantai 1" untuk sebuah lokasi (tanpa dirinya). */
+function jalurInduk(item: LokasiItem, peta: Map<number, Simpul>): string {
+  const bagian: string[] = [];
+  const lihat = new Set<number>([item.id]);
+  let id = item.indukId ? Number(item.indukId) : null;
+  while (id && !lihat.has(id)) {
+    lihat.add(id);
+    const s = peta.get(id);
+    if (!s) break;
+    bagian.unshift(s.item.nama);
+    id = s.item.indukId ? Number(s.item.indukId) : null;
+  }
+  return bagian.join(' › ');
+}
+
+function Sorot({ teks, kunci }: { teks: string; kunci: string }) {
+  if (!kunci) return <>{teks}</>;
+  const i = teks.toLowerCase().indexOf(kunci.toLowerCase());
+  if (i < 0) return <>{teks}</>;
+  return (
+    <>
+      {teks.slice(0, i)}
+      <mark className="rounded-sm bg-[#cdeaf1] px-0.5 text-inherit">{teks.slice(i, i + kunci.length)}</mark>
+      {teks.slice(i + kunci.length)}
+    </>
+  );
+}
+
+function UbinTipe({ tipe, redup = false, besar = false }: { tipe: TipeLokasi; redup?: boolean; besar?: boolean }) {
+  const G = GAYA_TIPE[tipe];
+  return (
+    <span
+      className={`flex shrink-0 items-center justify-center rounded-lg ${besar ? 'h-9 w-9' : 'h-7 w-7'} ${redup ? 'bg-slate-100 text-slate-400' : G.ubin}`}
+      title={tipe}
+      aria-hidden
+    >
+      <G.ikon className={besar ? 'h-4.5 w-4.5' : 'h-3.5 w-3.5'} />
+    </span>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Form & drawer                                                               */
+/* -------------------------------------------------------------------------- */
+
+type ModePanel = { jenis: 'baru'; induk: LokasiItem | null } | { jenis: 'ubah'; id: number };
+
+function PanelLokasi({
+  mode,
+  items,
+  peta,
+  opsi,
+  onTutup,
+  onTersimpan,
+  minta,
 }: {
-  initialLocations?: ServiceLocationItem[];
-  onAddLocation?: (location: ServiceLocationItem) => void;
-  onUpdateLocation?: (location: ServiceLocationItem) => void;
-  onDeleteLocation?: (id: string) => void;
+  mode: ModePanel;
+  items: LokasiItem[];
+  peta: Map<number, Simpul>;
+  opsi: LokasiOptions | null;
+  onTutup: () => void;
+  onTersimpan: (u: LokasiItem, pesan: string, tutup: boolean) => void;
+  minta: (k: Konfirmasi) => void;
 }) {
-  const [locations, setLocations] =
-    useState<ServiceLocationItem[]>(initialLocations);
+  const idJudul = useId();
+  const idDeskripsi = useId();
+  const item = mode.jenis === 'ubah' ? (items.find((x) => x.id === mode.id) ?? null) : null;
+  const indukAwal = mode.jenis === 'baru' ? mode.induk : null;
 
-  // Filter & Pagination
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | LocationStatusKey>(
-    'ALL',
-  );
-  const [pageSize, setPageSize] = useState<number>(5);
-  const [currentPage, setCurrentPage] = useState<number>(1);
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [nama, setNama] = useState(item?.nama ?? '');
+  const [kode, setKode] = useState(item?.kode ?? '');
+  const [kodeDisentuh, setKodeDisentuh] = useState(Boolean(item));
+  const [tipe, setTipe] = useState<TipeLokasi>(item?.tipe ?? (indukAwal ? TIPE_ANAK[indukAwal.tipe] : 'Gedung'));
+  const [indukId, setIndukId] = useState(item?.indukId ?? (indukAwal ? String(indukAwal.id) : ''));
+  const [poliId, setPoliId] = useState(item?.poliId ?? '');
+  const [fasyankesId, setFasyankesId] = useState(item?.fasyankesId ?? '');
+  const [deskripsi, setDeskripsi] = useState(item?.deskripsi ?? '');
+  const [galat, setGalat] = useState<Record<string, string>>({});
+  const [menyimpan, setMenyimpan] = useState(false);
 
-  // Sidebar Form "Tambah Referensi"
-  const [formCategory, setFormCategory] = useState('lokasi_pelayanan');
-  const [formNama, setFormNama] = useState('');
-  const [formDeskripsi, setFormDeskripsi] = useState('');
+  const [kait, setKait] = useState<KeterkaitanLokasi | null>(null);
+  const [galatKait, setGalatKait] = useState<string | null>(null);
 
-  // Modal Edit Lokasi Pelayanan
-  const [editingLocation, setEditingLocation] =
-    useState<ServiceLocationItem | null>(null);
+  useEffect(() => {
+    if (!item) return;
+    let batal = false;
+    fetchKeterkaitanLokasi(item.id)
+      .then((k) => !batal && setKait(k))
+      .catch((e: unknown) => !batal && setGalatKait(pesanError(e, 'Gagal memuat data terkait.')));
+    return () => {
+      batal = true;
+    };
+    // Muat ulang setelah status berubah (item.status) agar daftar turunan tetap benar.
+  }, [item?.id, item?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const nameInputRef = useRef<HTMLInputElement | null>(null);
-  const importInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && !menyimpan && onTutup();
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [onTutup, menyimpan]);
 
-  // Filter lokasi berdasarkan kata kunci & status
-  const filteredLocations = useMemo(() => {
-    return locations.filter((loc) => {
-      if (statusFilter !== 'ALL' && loc.status !== statusFilter) {
-        return false;
-      }
+  const kodeAkhir = kodeDisentuh ? kode : saranKode(nama);
 
-      if (searchQuery.trim() !== '') {
-        const q = searchQuery.toLowerCase();
-        const match =
-          loc.kode.toLowerCase().includes(q) ||
-          loc.nama.toLowerCase().includes(q) ||
-          (loc.deskripsi ?? '').toLowerCase().includes(q) ||
-          (loc.parentLocation ?? '').toLowerCase().includes(q);
-        if (!match) return false;
-      }
+  // Induk: lokasi aktif selain dirinya & turunannya, berlabel jalur lengkap.
+  const opsiInduk = useMemo(() => {
+    const larang = item && peta.get(item.id) ? idTurunan(peta.get(item.id)!).add(item.id) : new Set<number>();
+    return items
+      .filter((x) => !larang.has(x.id) && (x.status === 'Aktif' || String(x.id) === indukId))
+      .map((x) => {
+        const jalur = jalurInduk(x, peta);
+        return { value: String(x.id), label: jalur ? `${jalur} › ${x.nama}` : x.nama };
+      })
+      .sort((a, b) => a.label.localeCompare(b.label, 'id', { numeric: true }));
+  }, [items, peta, item, indukId]);
 
-      return true;
-    });
-  }, [locations, statusFilter, searchQuery]);
+  if (mode.jenis === 'ubah' && !item) return null;
+  const aktif = item?.status === 'Aktif';
+  const jalur = item ? jalurInduk(item, peta) : '';
 
-  const activeLocationsCount = useMemo(
-    () => locations.filter((loc) => loc.status === 'aktif').length,
-    [locations],
-  );
-
-  // Pagination
-  const totalItems = filteredLocations.length;
-  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
-  const safePage = Math.min(currentPage, totalPages);
-
-  const paginatedLocations = useMemo(() => {
-    const startIdx = (safePage - 1) * pageSize;
-    return filteredLocations.slice(startIdx, startIdx + pageSize);
-  }, [filteredLocations, safePage, pageSize]);
-
-  const startNumber = totalItems === 0 ? 0 : (safePage - 1) * pageSize + 1;
-  const endNumber = Math.min(safePage * pageSize, totalItems);
-
-  const isSidebarFormValid = formNama.trim().length > 0;
-
-  const handleClearSidebarForm = () => {
-    setFormNama('');
-    setFormDeskripsi('');
-  };
-
-  const handleSubmitSidebarForm = (e: React.FormEvent) => {
+  const simpan = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isSidebarFormValid) return;
+    const g: Record<string, string> = {};
+    if (nama.trim().length < 2) g.nama = 'Nama minimal 2 karakter.';
+    if (!REGEX_KODE.test(kodeAkhir)) g.kode = 'Kode 2–30 karakter: huruf besar, angka, dan tanda hubung.';
+    setGalat(g);
+    if (Object.keys(g).length) return;
 
-    const created: ServiceLocationItem = {
-      id: `loc-${Date.now()}`,
-      kode: generateLocationCode(formNama),
-      nama: formNama.trim(),
-      deskripsi: formDeskripsi.trim() || undefined,
-      status: 'aktif',
+    const p: PayloadLokasi = {
+      kode: kodeAkhir,
+      nama: nama.trim(),
+      tipe,
+      indukId: indukId ? Number(indukId) : null,
+      poliId: tipe === 'Ruang' && poliId ? Number(poliId) : null,
+      fasyankesId: fasyankesId ? Number(fasyankesId) : null,
+      deskripsi: deskripsi.trim(),
     };
-
-    setLocations((prev) => [...prev, created]);
-    onAddLocation?.(created);
-    handleClearSidebarForm();
+    setMenyimpan(true);
+    try {
+      const u = await simpanLokasi(item?.id ?? null, p);
+      onTersimpan(u, item ? `Perubahan ${u.nama} disimpan.` : `${u.nama} ditambahkan.`, !item);
+    } catch (err) {
+      const f = errorField(err);
+      setGalat(Object.keys(f).length ? f : { umum: pesanError(err, 'Gagal menyimpan lokasi.') });
+    } finally {
+      setMenyimpan(false);
+    }
   };
 
-  // Unduh Template & Ekspor CSV
-  const handleDownloadCsv = (onlyTemplate: boolean) => {
-    const header = 'kode,nama,deskripsi,parent,status';
-    const rows = onlyTemplate
-      ? ['RUANG-TINDAKAN,Ruang Tindakan,Ruang tindakan medis,Gedung Utama,aktif']
-      : locations.map(
-          (loc) =>
-            `${loc.kode},"${loc.nama.replace(/"/g, '""')}","${(
-              loc.deskripsi ?? ''
-            ).replace(/"/g, '""')}","${(loc.parentLocation ?? '').replace(
-              /"/g,
-              '""',
-            )}",${loc.status}`,
-        );
-
-    const blob = new Blob([[header, ...rows].join('\n')], {
-      type: 'text/csv;charset=utf-8;',
+  const turunanAktif = kait?.turunan.filter((t) => t.aktif).length ?? 0;
+  const ubahStatus = () => {
+    if (!item) return;
+    minta({
+      judul: aktif ? `Nonaktifkan ${item.nama}?` : `Aktifkan kembali ${item.nama}?`,
+      bahaya: aktif,
+      label: aktif ? 'Nonaktifkan' : 'Aktifkan',
+      isi: aktif ? (
+        <>
+          <p>Lokasi tidak bisa dipilih lagi untuk kunjungan, jadwal, dan penempatan baru. Riwayat yang sudah tercatat tetap tersimpan.</p>
+          {turunanAktif > 0 && (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-800">Masih ada {turunanAktif} lokasi turunan yang aktif. Nonaktifkan turunannya terlebih dahulu.</p>
+          )}
+          {(kait?.penempatan.length ?? 0) > 0 && (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-800">
+              Dipakai {kait!.penempatan.length} penempatan SDMK aktif. Pindahkan atau akhiri penempatannya terlebih dahulu.
+            </p>
+          )}
+        </>
+      ) : (
+        <p>Lokasi bisa dipilih lagi. Induknya harus aktif.</p>
+      ),
+      jalankan: async () => {
+        const u = await ubahStatusLokasi(item.id, aktif ? 'Nonaktif' : 'Aktif');
+        onTersimpan(u, aktif ? `${item.nama} dinonaktifkan.` : `${item.nama} diaktifkan kembali.`, false);
+      },
     });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = onlyTemplate
-      ? 'template-lokasi-pelayanan.csv'
-      : 'data-lokasi-pelayanan.csv';
-    link.click();
-    URL.revokeObjectURL(url);
-  };
-
-  // Impor CSV
-  const handleImportCsvFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') return;
-      const lines = reader.result
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-
-      if (lines.length <= 1) return;
-
-      const imported: ServiceLocationItem[] = lines.slice(1).map((line, idx) => {
-        const cols = line
-          .split(',')
-          .map((col) => col.replace(/^"|"$/g, '').trim());
-        const status: LocationStatusKey =
-          cols[4]?.toLowerCase() === 'nonaktif' ? 'nonaktif' : 'aktif';
-
-        return {
-          id: `loc-imp-${Date.now()}-${idx}`,
-          kode: cols[0] || generateLocationCode(cols[1] || `LOK-${idx + 1}`),
-          nama: cols[1] || 'Lokasi Baru',
-          deskripsi: cols[2] || undefined,
-          parentLocation: cols[3] || undefined,
-          status,
-        };
-      });
-
-      setLocations((prev) => [...prev, ...imported]);
-    };
-    reader.readAsText(file);
-    e.target.value = '';
   };
 
   return (
-    <div className="w-full h-full font-sans text-slate-700">
-      <div className="grid grid-cols-1 xl:grid-cols-[1fr_340px] gap-4 items-start">
-        {/* ===================================================================
-            KOLOM KIRI: TABEL MASTER LOKASI PELAYANAN
-           =================================================================== */}
-        <section className="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden min-w-0">
-          {/* Header Bar */}
-          <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-base sm:text-lg font-extrabold text-[#0f3d56]">
-              Lokasi Pelayanan
-            </h1>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-slate-400 font-medium mr-1">
-                {totalItems} hasil · {activeLocationsCount} aktif
-              </span>
-
-              <button
-                type="button"
-                onClick={() => handleDownloadCsv(true)}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
-              >
-                Template
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleDownloadCsv(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 text-slate-500" />
-                <span>Ekspor</span>
-              </button>
-
-              <input
-                ref={importInputRef}
-                type="file"
-                accept=".csv"
-                onChange={handleImportCsvFile}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => importInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5 text-slate-500" />
-                <span>Impor</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => nameInputRef.current?.focus()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#009bb8] hover:bg-[#00859e] active:bg-[#007389] text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5 stroke-[2.2]" />
-                <span>Tambah</span>
-              </button>
-            </div>
+    <div className="fixed inset-0 z-[70] flex justify-end bg-[#0f3d56]/25" onMouseDown={() => !menyimpan && onTutup()}>
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={idJudul}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="flex h-full w-full max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl"
+      >
+        <div className="flex items-start gap-3 border-b border-slate-100 px-5 py-4">
+          <UbinTipe tipe={item?.tipe ?? tipe} redup={Boolean(item) && !aktif} besar />
+          <div className="min-w-0 flex-1">
+            <h2 id={idJudul} className="truncate text-[15px] font-bold text-[#0f3d56]">
+              {item ? item.nama : 'Lokasi baru'}
+            </h2>
+            {item ? (
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                <PilAktif aktif={aktif} />
+                <span className="font-mono">{item.kode}</span>
+                {jalur && <span className="truncate">di {jalur}</span>}
+              </div>
+            ) : (
+              <p className="mt-0.5 text-[11px] text-slate-500">{indukAwal ? `Ditambahkan di ${[jalurInduk(indukAwal, peta), indukAwal.nama].filter(Boolean).join(' › ')}.` : 'Lokasi langsung aktif.'}</p>
+            )}
           </div>
+          <button type="button" onClick={onTutup} aria-label="Tutup" className={`cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 ${kelasFokus}`}>
+            <X className="h-4 w-4" />
+          </button>
+        </div>
 
-          {/* Subheader Deskripsi */}
-          <div className="px-5 py-3 border-t border-slate-100 text-xs text-slate-500">
-            Kelola lokasi fisik pelayanan. Pengaitan lokasi dengan unit tersedia
-            di Pengaturan Unit.
-          </div>
+        <form onSubmit={simpan} className="flex min-h-0 flex-1 flex-col">
+          <div className="flex-1 overflow-y-auto">
+            <div className="space-y-4 px-5 py-5">
+              {galat.umum && <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{galat.umum}</p>}
 
-          {/* Filter Bar */}
-          <div className="px-5 py-4 border-t border-slate-100 grid grid-cols-1 md:grid-cols-[1.1fr_1fr] gap-4 items-end">
-            {/* Input Pencarian */}
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 mb-1.5" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setCurrentPage(1);
-                }}
-                placeholder="Cari Kode, Nama, atau Deskr"
-                className="w-full bg-transparent border-b border-transparent focus:border-[#009bb8] py-1 text-sm text-slate-700 placeholder:text-slate-400 focus:outline-none"
-              />
-            </div>
-
-            {/* Filter Status */}
-            <div>
-              <label
-                htmlFor="filter-lokasi-status"
-                className="block text-xs font-bold text-[#0f3d56] mb-1.5"
-              >
-                Status
-              </label>
-              <div className="relative">
-                <select
-                  id="filter-lokasi-status"
-                  value={statusFilter}
-                  onChange={(e) => {
-                    setStatusFilter(
-                      e.target.value as 'ALL' | LocationStatusKey,
+              <fieldset>
+                <legend className="mb-1.5 text-xs font-semibold text-slate-700">Tipe</legend>
+                <div role="radiogroup" aria-label="Tipe lokasi" className="grid grid-cols-2 gap-1.5">
+                  {URUTAN_TIPE.map((t) => {
+                    const G = GAYA_TIPE[t];
+                    const dipilih = tipe === t;
+                    return (
+                      <button
+                        key={t}
+                        type="button"
+                        role="radio"
+                        aria-checked={dipilih}
+                        onClick={() => setTipe(t)}
+                        className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs font-semibold transition-colors ${kelasFokus} ${
+                          dipilih ? 'border-[#009bb8] bg-[#edf7fc] text-[#0f3d56] ring-1 ring-[#009bb8]' : 'border-slate-200 text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        <G.ikon className={`h-3.5 w-3.5 ${dipilih ? 'text-[#00859e]' : 'text-slate-400'}`} aria-hidden />
+                        {t}
+                      </button>
                     );
-                    setCurrentPage(1);
-                  }}
-                  className="w-full appearance-none bg-white border border-slate-200 rounded-lg pl-3 pr-8 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#009bb8] cursor-pointer"
-                >
-                  <option value="ALL">Semua status</option>
-                  <option value="aktif">Aktif</option>
-                  <option value="nonaktif">Nonaktif</option>
-                </select>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-500 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-            </div>
-          </div>
-
-          {/* Tabel Lokasi Pelayanan */}
-          <div className="overflow-x-auto border-t border-slate-200/80">
-            <table className="w-full text-left border-collapse min-w-[740px]">
-              <thead className="bg-slate-50/70 border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                <tr>
-                  <th className="px-5 py-3.5">KODE</th>
-                  <th className="px-4 py-3.5">LOKASI PELAYANAN</th>
-                  <th className="px-4 py-3.5">DESKRIPSI / INFORMASI</th>
-                  <th className="px-4 py-3.5">STATUS</th>
-                  <th className="px-5 py-3.5 text-right">AKSI</th>
-                </tr>
-              </thead>
-
-              <tbody className="divide-y divide-slate-200/70 text-xs">
-                {paginatedLocations.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={5}
-                      className="py-12 px-5 text-center text-slate-400"
-                    >
-                      Tidak ada data Lokasi Pelayanan yang sesuai filter.
-                    </td>
-                  </tr>
-                ) : (
-                  paginatedLocations.map((loc) => (
-                    <tr
-                      key={loc.id}
-                      className="hover:bg-slate-50/70 transition-colors"
-                    >
-                      {/* KODE */}
-                      <td className="px-5 py-4 align-middle font-mono text-[11px] font-semibold text-slate-500 uppercase whitespace-nowrap">
-                        {loc.kode}
-                      </td>
-
-                      {/* LOKASI PELAYANAN */}
-                      <td className="px-4 py-4 align-middle font-bold text-[#0f3d56] whitespace-nowrap">
-                        {loc.nama}
-                      </td>
-
-                      {/* DESKRIPSI / INFORMASI */}
-                      <td className="px-4 py-4 align-middle">
-                        {loc.deskripsi && (
-                          <p className="text-slate-500">{loc.deskripsi}</p>
-                        )}
-                        {loc.parentLocation && (
-                          <p
-                            className={`text-[11px] text-slate-500 ${
-                              loc.deskripsi ? 'mt-0.5' : ''
-                            }`}
-                          >
-                            <strong className="font-bold text-slate-600">
-                              Parent:
-                            </strong>{' '}
-                            {loc.parentLocation}
-                          </p>
-                        )}
-                        {!loc.deskripsi && !loc.parentLocation && (
-                          <span className="text-slate-400">—</span>
-                        )}
-                      </td>
-
-                      {/* STATUS */}
-                      <td className="px-4 py-4 align-middle whitespace-nowrap">
-                        {loc.status === 'aktif' ? (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-[11px] font-semibold text-emerald-700">
-                            Aktif
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200/80 text-[11px] font-semibold text-amber-700">
-                            Nonaktif
-                          </span>
-                        )}
-                      </td>
-
-                      {/* AKSI */}
-                      <td className="px-5 py-4 align-middle text-right whitespace-nowrap">
-                        <div className="relative inline-block">
-                          <button
-                            type="button"
-                            aria-label={`Aksi ${loc.nama}`}
-                            onClick={() =>
-                              setOpenMenuId((prev) =>
-                                prev === loc.id ? null : loc.id,
-                              )
-                            }
-                            className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 inline-flex items-center justify-center text-slate-500 cursor-pointer"
-                          >
-                            <MoreVertical className="w-3.5 h-3.5" />
-                          </button>
-
-                          {openMenuId === loc.id && (
-                            <div className="absolute right-0 mt-1.5 w-44 rounded-xl bg-white border border-slate-200 shadow-lg py-1.5 z-30 text-left text-xs">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingLocation(loc);
-                                  setOpenMenuId(null);
-                                }}
-                                className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2 font-semibold text-slate-700 cursor-pointer"
-                              >
-                                <Pencil className="w-3.5 h-3.5 text-[#008ba6]" />
-                                <span>Edit Lokasi</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextStatus: LocationStatusKey =
-                                    loc.status === 'aktif'
-                                      ? 'nonaktif'
-                                      : 'aktif';
-                                  const updated = {
-                                    ...loc,
-                                    status: nextStatus,
-                                  };
-                                  setLocations((prev) =>
-                                    prev.map((item) =>
-                                      item.id === loc.id ? updated : item,
-                                    ),
-                                  );
-                                  onUpdateLocation?.(updated);
-                                  setOpenMenuId(null);
-                                }}
-                                className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2 font-semibold text-slate-700 cursor-pointer"
-                              >
-                                <Power className="w-3.5 h-3.5 text-amber-600" />
-                                <span>
-                                  {loc.status === 'aktif'
-                                    ? 'Nonaktifkan'
-                                    : 'Aktifkan'}
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setLocations((prev) =>
-                                    prev.filter((item) => item.id !== loc.id),
-                                  );
-                                  onDeleteLocation?.(loc.id);
-                                  setOpenMenuId(null);
-                                }}
-                                className="w-full px-3.5 py-2 hover:bg-rose-50 flex items-center gap-2 font-semibold text-rose-600 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Hapus</span>
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Footer Pagination */}
-          <div className="px-5 py-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
-            <div className="flex flex-wrap items-center gap-3">
-              <span>
-                <strong className="font-semibold text-slate-700">
-                  {startNumber}–{endNumber}
-                </strong>{' '}
-                dari{' '}
-                <strong className="font-semibold text-slate-700">
-                  {totalItems}
-                </strong>{' '}
-                Referensi
-              </span>
-
-              <div className="flex items-center gap-2">
-                <label htmlFor="per-halaman-lokasi">Per Halaman</label>
-                <div className="relative">
-                  <select
-                    id="per-halaman-lokasi"
-                    value={pageSize}
-                    onChange={(e) => {
-                      setPageSize(Number(e.target.value));
-                      setCurrentPage(1);
-                    }}
-                    className="appearance-none bg-white border border-slate-200 rounded-lg pl-2.5 pr-7 py-1.5 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#009bb8] cursor-pointer"
-                  >
-                    <option value={5}>5</option>
-                    <option value={10}>10</option>
-                    <option value={25}>25</option>
-                  </select>
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  })}
                 </div>
-              </div>
-            </div>
+                <p className="mt-1.5 text-[11px] text-slate-500">{GAYA_TIPE[tipe].ket}</p>
+                {galat.tipe && <p className="mt-1 text-[11px] text-rose-600">{galat.tipe}</p>}
+              </fieldset>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setCurrentPage(1)}
-                disabled={safePage <= 1}
-                aria-label="Halaman pertama"
-                className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center text-slate-500 cursor-pointer"
-              >
-                <ChevronsLeft className="w-3.5 h-3.5" />
-              </button>
+              <Isian label="Nama lokasi" value={nama} onChange={setNama} placeholder={tipe === 'Ruang' ? 'Ruang Poli Umum 1' : tipe === 'Lantai' ? 'Lantai 1' : 'Gedung Utama'} galat={galat.nama} autoFocus />
+              <Isian
+                label="Kode"
+                value={kodeAkhir}
+                onChange={(v) => {
+                  setKodeDisentuh(true);
+                  setKode(v.toUpperCase().replace(/\s+/g, '-'));
+                }}
+                placeholder="R-PU-1"
+                maxLength={30}
+                mono
+                galat={galat.kode}
+                bantuan={item ? 'Mengubah kode tidak memengaruhi riwayat kunjungan.' : 'Diisi otomatis dari nama; boleh diganti.'}
+              />
 
-              <button
-                type="button"
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                disabled={safePage <= 1}
-                aria-label="Halaman sebelumnya"
-                className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center text-slate-500 cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
+              <Pilihan
+                label="Berada di"
+                value={indukId}
+                onChange={setIndukId}
+                opsi={[{ value: '', label: 'Tingkat teratas (tanpa induk)' }, ...opsiInduk]}
+                galat={galat.indukId}
+              />
 
-              {Array.from({ length: totalPages }, (_, idx) => idx + 1).map(
-                (page) => {
-                  const isCurrent = page === safePage;
-                  return (
-                    <button
-                      key={page}
-                      type="button"
-                      onClick={() => setCurrentPage(page)}
-                      className={`w-8 h-8 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
-                        isCurrent
-                          ? 'bg-[#e6f6f9] border-[#009bb8] text-[#008ba6]'
-                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      {page}
-                    </button>
-                  );
-                },
+              {tipe === 'Ruang' && (
+                <div>
+                  <Pilihan
+                    label="Unit/poli yang memakai ruang ini"
+                    value={poliId}
+                    onChange={setPoliId}
+                    opsi={[{ value: '', label: 'Tidak terikat unit' }, ...(opsi?.poli ?? [])]}
+                    galat={galat.poliId}
+                  />
+                  {!galat.poliId && <p className="mt-1 text-[11px] text-slate-400">Dipakai saat dokter memanggil pasien ke ruang di layar antrean poli.</p>}
+                </div>
               )}
 
-              <button
-                type="button"
-                onClick={() =>
-                  setCurrentPage((p) => Math.min(totalPages, p + 1))
-                }
-                disabled={safePage >= totalPages}
-                aria-label="Halaman berikutnya"
-                className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center text-slate-500 cursor-pointer"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCurrentPage(totalPages)}
-                disabled={safePage >= totalPages}
-                aria-label="Halaman terakhir"
-                className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center text-slate-500 cursor-pointer"
-              >
-                <ChevronsRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </section>
-
-        {/* ===================================================================
-            KOLOM KANAN: SIDEBAR FORM TAMBAH REFERENSI
-           =================================================================== */}
-        <aside className="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] p-5">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-extrabold text-[#0f3d56]">
-              Tambah Referensi
-            </h2>
-            <span className="text-[11px] text-slate-400">
-              Tersimpan di database
-            </span>
-          </div>
-
-          <form
-            onSubmit={handleSubmitSidebarForm}
-            className="mt-4 space-y-3.5 text-xs"
-          >
-            {/* Kategori */}
-            <div>
-              <label
-                htmlFor="sidebar-kategori-lokasi"
-                className="block font-bold text-[#0f3d56] mb-1.5"
-              >
-                Kategori
-              </label>
-              <div className="relative">
-                <select
-                  id="sidebar-kategori-lokasi"
-                  value={formCategory}
-                  onChange={(e) => setFormCategory(e.target.value)}
-                  className="w-full appearance-none bg-white border border-slate-200 rounded-lg pl-3 pr-8 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#009bb8] cursor-pointer"
-                >
-                  <option value="lokasi_pelayanan">Lokasi Pelayanan</option>
-                </select>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-500 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-            </div>
-
-            {/* Nama */}
-            <div>
-              <label
-                htmlFor="sidebar-nama-lokasi"
-                className="block font-bold text-[#0f3d56] mb-1.5"
-              >
-                Nama
-              </label>
-              <input
-                ref={nameInputRef}
-                id="sidebar-nama-lokasi"
-                type="text"
-                value={formNama}
-                onChange={(e) => setFormNama(e.target.value)}
-                placeholder="Nama referensi"
-                className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-[#009bb8]"
-              />
-            </div>
-
-            {/* Deskripsi */}
-            <div>
-              <label
-                htmlFor="sidebar-deskripsi-lokasi"
-                className="block font-bold text-[#0f3d56] mb-1.5"
-              >
-                Deskripsi
-              </label>
-              <textarea
-                id="sidebar-deskripsi-lokasi"
-                rows={3}
-                value={formDeskripsi}
-                onChange={(e) => setFormDeskripsi(e.target.value)}
-                placeholder="Keterangan atau aturan penggunaan..."
-                className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-[#009bb8]"
-              />
-            </div>
-
-            {/* Footer Buttons */}
-            <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={handleClearSidebarForm}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer"
-              >
-                <Eraser className="w-3.5 h-3.5 text-slate-500" />
-                <span>Bersihkan</span>
-              </button>
-
-              <button
-                type="submit"
-                disabled={!isSidebarFormValid}
-                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-white text-xs font-semibold transition-colors ${
-                  isSidebarFormValid
-                    ? 'bg-[#009bb8] hover:bg-[#00859e] cursor-pointer shadow-2xs'
-                    : 'bg-[#7dc4e3] cursor-not-allowed'
-                }`}
-              >
-                <Check className="w-3.5 h-3.5 stroke-[2.4]" />
-                <span>Tambah referensi</span>
-              </button>
-            </div>
-          </form>
-        </aside>
-      </div>
-
-      {/* =====================================================================
-          MODAL EDIT LOKASI PELAYANAN
-         ===================================================================== */}
-      {editingLocation && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#008ba6]">
-                  {editingLocation.kode}
-                </p>
-                <h3 className="text-base font-extrabold text-[#0f3d56]">
-                  Edit Lokasi Pelayanan
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingLocation(null)}
-                className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setLocations((prev) =>
-                  prev.map((item) =>
-                    item.id === editingLocation.id ? editingLocation : item,
-                  ),
-                );
-                onUpdateLocation?.(editingLocation);
-                setEditingLocation(null);
-              }}
-              className="p-5 space-y-3.5 text-xs"
-            >
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Kode Lokasi
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={editingLocation.kode}
-                    onChange={(e) =>
-                      setEditingLocation({
-                        ...editingLocation,
-                        kode: e.target.value.toUpperCase(),
-                      })
-                    }
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs font-mono uppercase text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Status
-                  </label>
-                  <select
-                    value={editingLocation.status}
-                    onChange={(e) =>
-                      setEditingLocation({
-                        ...editingLocation,
-                        status: e.target.value as LocationStatusKey,
-                      })
-                    }
-                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  >
-                    <option value="aktif">Aktif</option>
-                    <option value="nonaktif">Nonaktif</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Nama Lokasi Pelayanan
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingLocation.nama}
-                  onChange={(e) =>
-                    setEditingLocation({
-                      ...editingLocation,
-                      nama: e.target.value,
-                    })
-                  }
-                  className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
+              {(opsi?.fasyankes.length ?? 0) > 1 && (
+                <Pilihan
+                  label="Fasyankes"
+                  value={fasyankesId}
+                  onChange={setFasyankesId}
+                  opsi={[{ value: '', label: 'Ikuti induk atau unit' }, ...(opsi?.fasyankes ?? [])]}
+                  galat={galat.fasyankesId}
                 />
-              </div>
+              )}
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Parent Lokasi (Opsional)
-                </label>
-                <input
-                  type="text"
-                  value={editingLocation.parentLocation ?? ''}
-                  onChange={(e) =>
-                    setEditingLocation({
-                      ...editingLocation,
-                      parentLocation: e.target.value || undefined,
-                    })
-                  }
-                  placeholder="Contoh: Klinik atau Gedung Utama"
-                  className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Deskripsi / Informasi
+                <label htmlFor={idDeskripsi} className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  Deskripsi <span className="font-normal text-slate-400">(opsional)</span>
                 </label>
                 <textarea
+                  id={idDeskripsi}
+                  value={deskripsi}
+                  onChange={(e) => setDeskripsi(e.target.value)}
                   rows={2}
-                  value={editingLocation.deskripsi ?? ''}
-                  onChange={(e) =>
-                    setEditingLocation({
-                      ...editingLocation,
-                      deskripsi: e.target.value || undefined,
-                    })
-                  }
-                  className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
+                  maxLength={255}
+                  placeholder="Petunjuk arah atau fasilitas ruang, mis. dekat tangga, akses kursi roda."
+                  className={`${kelasInput} h-auto py-2 leading-relaxed ${galat.deskripsi ? 'border-rose-300' : ''}`}
                 />
+                {galat.deskripsi && <p className="mt-1 text-[11px] text-rose-600">{galat.deskripsi}</p>}
               </div>
+            </div>
 
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingLocation(null)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-600 cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#009bb8] hover:bg-[#00859e] text-white font-semibold cursor-pointer"
-                >
-                  Simpan Perubahan
+            {item && (
+              <div className="space-y-4 border-t border-slate-100 bg-slate-50/60 px-5 py-5">
+                <p className="text-xs font-bold text-[#0f3d56]">Dipakai oleh</p>
+                {galatKait ? (
+                  <p className="text-[11px] text-rose-600">{galatKait}</p>
+                ) : !kait ? (
+                  <p className="flex items-center gap-2 text-[11px] text-slate-500" role="status">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Memuat…
+                  </p>
+                ) : (
+                  <>
+                    <dl className="grid grid-cols-3 gap-2 text-center">
+                      {[
+                        { n: kait.jumlahTurunan, l: 'lokasi turunan' },
+                        { n: kait.kunjunganHariIni, l: 'kunjungan hari ini' },
+                        { n: kait.jadwalMendatang, l: 'jadwal mendatang' },
+                      ].map((x) => (
+                        <div key={x.l} className="rounded-lg border border-slate-200 bg-white px-2 py-2.5">
+                          <dt className="sr-only">{x.l}</dt>
+                          <dd className="text-[15px] font-bold tabular-nums text-[#0f3d56]">{x.n}</dd>
+                          <dd className="text-[11px] leading-tight text-slate-500">{x.l}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                    {kait.turunan.length > 0 && (
+                      <div>
+                        <p className="mb-1.5 text-[11px] font-semibold text-slate-500">Turunan langsung</p>
+                        <ul className="flex flex-wrap gap-1.5">
+                          {kait.turunan.map((t) => (
+                            <li key={t.id} className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${t.aktif ? 'bg-white text-[#0f3d56] ring-1 ring-slate-200' : 'bg-slate-100 text-slate-400 line-through'}`}>
+                              {t.nama}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <div>
+                      <p className="mb-1.5 text-[11px] font-semibold text-slate-500">Penempatan SDMK aktif ({kait.penempatan.length})</p>
+                      {kait.penempatan.length === 0 ? (
+                        <p className="text-[11px] text-slate-400">Belum ada tenaga kesehatan yang ditempatkan di sini.</p>
+                      ) : (
+                        <ul className="space-y-1">
+                          {kait.penempatan.map((p) => (
+                            <li key={p.id} className="text-[11px] text-slate-600">
+                              <span className="font-semibold text-slate-700">{p.nama}</span>
+                              <span className="text-slate-400"> · {p.jabatan || p.peran}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </>
+                )}
+                <button type="button" onClick={ubahStatus} className={`${kelasTombolSekunder} ${aktif ? 'text-rose-600 hover:bg-rose-50' : ''}`}>
+                  <Power className="h-4 w-4" /> {aktif ? 'Nonaktifkan lokasi' : 'Aktifkan lokasi'}
                 </button>
               </div>
-            </form>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-slate-100 px-5 py-3.5">
+            <button type="button" onClick={onTutup} disabled={menyimpan} className={kelasTombolSekunder}>
+              {item ? 'Tutup' : 'Batal'}
+            </button>
+            <button type="submit" disabled={menyimpan} className={kelasTombolUtama}>
+              {menyimpan && <Loader2 className="h-4 w-4 animate-spin" />}
+              {item ? 'Simpan perubahan' : 'Tambah lokasi'}
+            </button>
+          </div>
+        </form>
+      </aside>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Baris denah                                                                 */
+/* -------------------------------------------------------------------------- */
+
+function BarisDenah({
+  s,
+  tampil,
+  cocok,
+  terlipat,
+  kunci,
+  onLipat,
+  onKelola,
+  onTambahAnak,
+  lihat,
+}: {
+  s: Simpul;
+  tampil: Set<number> | null;
+  cocok: Set<number> | null;
+  terlipat: Set<number>;
+  kunci: string;
+  onLipat: (id: number) => void;
+  onKelola: (item: LokasiItem) => void;
+  onTambahAnak: (item: LokasiItem) => void;
+  lihat: Set<number>;
+}) {
+  const { item } = s;
+  if (lihat.has(item.id)) return null;
+  const lihatBaru = new Set(lihat).add(item.id);
+
+  const anak = s.anak.filter((a) => !tampil || tampil.has(a.item.id));
+  const punyaAnak = anak.length > 0;
+  // Saat menyaring, semua cabang yang tampil dibuka agar hasil terlihat.
+  const buka = punyaAnak && (tampil !== null || !terlipat.has(item.id));
+  const aktif = item.status === 'Aktif';
+  const konteks = cocok !== null && !cocok.has(item.id);
+  const ringkas = ringkasTurunan(s);
+
+  return (
+    <li className="relative">
+      <div
+        className={`group flex items-center gap-2.5 rounded-lg py-2 pl-1 pr-2 transition-colors hover:bg-[#f4fafc] md:pr-3 ${konteks ? 'opacity-60' : ''}`}
+      >
+        {punyaAnak ? (
+          <button
+            type="button"
+            onClick={() => onLipat(item.id)}
+            aria-expanded={buka}
+            aria-label={`${buka ? 'Tutup' : 'Buka'} isi ${item.nama}`}
+            disabled={tampil !== null}
+            className={`flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:cursor-default disabled:hover:bg-transparent ${kelasFokus}`}
+          >
+            <ChevronRight className={`h-4 w-4 transition-transform ${buka ? 'rotate-90' : ''}`} />
+          </button>
+        ) : (
+          <span className="h-6 w-6 shrink-0" aria-hidden />
+        )}
+        <UbinTipe tipe={item.tipe} redup={!aktif} />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className={`text-[13px] font-semibold ${aktif ? 'text-[#0f3d56]' : 'text-slate-400'}`}>
+              <Sorot teks={item.nama} kunci={kunci} />
+            </span>
+            <span className="font-mono text-[11px] text-slate-400">
+              <Sorot teks={item.kode} kunci={kunci} />
+            </span>
+          </div>
+          {(item.poliNama || ringkas || item.deskripsi) && (
+            <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+              {item.poliNama && (
+                <span className="inline-flex items-center gap-1 text-[#00708a]">
+                  <Stethoscope className="h-3 w-3" aria-hidden /> {item.poliNama}
+                </span>
+              )}
+              {ringkas && <span>{ringkas}</span>}
+              {item.deskripsi && <span className="hidden max-w-[320px] truncate text-slate-400 lg:inline">{item.deskripsi}</span>}
+            </p>
+          )}
+        </div>
+        {!aktif && <PilAktif aktif={false} />}
+        {item.tipe !== 'Ruang' && aktif && (
+          <button
+            type="button"
+            onClick={() => onTambahAnak(item)}
+            aria-label={`Tambah lokasi di ${item.nama}`}
+            title={`Tambah ${GAYA_TIPE[TIPE_ANAK[item.tipe]].satuan} di sini`}
+            className={`flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-400 hover:bg-white hover:text-[#00859e] hover:ring-1 hover:ring-slate-200 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 ${kelasFokus}`}
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => onKelola(item)}
+          className={`shrink-0 cursor-pointer rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-[#0f3d56] hover:border-[#009bb8] hover:text-[#00859e] ${kelasFokus}`}
+        >
+          Kelola
+        </button>
+      </div>
+      {buka && (
+        <ul className="relative ml-[18px] border-l border-slate-200 pl-3">
+          {anak.map((a) => (
+            <BarisDenah
+              key={a.item.id}
+              s={a}
+              tampil={tampil}
+              cocok={cocok}
+              terlipat={terlipat}
+              kunci={kunci}
+              onLipat={onLipat}
+              onKelola={onKelola}
+              onTambahAnak={onTambahAnak}
+              lihat={lihatBaru}
+            />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Halaman                                                                     */
+/* -------------------------------------------------------------------------- */
+
+function RingkasanTipe({ ringkasan }: { ringkasan: RingkasanLokasi | null }) {
+  return (
+    <dl className="flex flex-wrap gap-x-6 gap-y-3">
+      {URUTAN_TIPE.map((t) => {
+        const r = ringkasan?.perTipe?.[t];
+        const G = GAYA_TIPE[t];
+        return (
+          <div key={t} className="flex items-center gap-2.5">
+            <UbinTipe tipe={t} />
+            <div>
+              <dd className="text-[15px] font-bold leading-none tabular-nums text-[#0f3d56]">{r ? r.aktif : '–'}</dd>
+              <dt className="mt-1 text-[11px] leading-none text-slate-500">
+                {t === 'Area Lainnya' ? 'area lainnya' : G.satuan} aktif
+                {r && r.total > r.aktif && <span className="text-slate-400"> (+{r.total - r.aktif} nonaktif)</span>}
+              </dt>
+            </div>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+export default function LokasiPelayanan() {
+  const [items, setItems] = useState<LokasiItem[]>([]);
+  const [ringkasan, setRingkasan] = useState<RingkasanLokasi | null>(null);
+  const [opsi, setOpsi] = useState<LokasiOptions | null>(null);
+  const [memuat, setMemuat] = useState(true);
+  const [menyegarkan, setMenyegarkan] = useState(false);
+
+  const [q, setQ] = useState('');
+  const kunci = useDebouncedValue(q.trim());
+  const [status, setStatus] = useState<StatusLokasi | ''>('');
+  const [terlipat, setTerlipat] = useState<Set<number>>(new Set());
+
+  const [panel, setPanel] = useState<ModePanel | null>(null);
+  const [konfirmasi, setKonfirmasi] = useState<Konfirmasi | null>(null);
+  const [proses, setProses] = useState<'ekspor' | 'impor' | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const [notice, setNotice] = useState<NoticeState | null>(null);
+  const tutupNotice = useCallback(() => setNotice(null), []);
+  const tampilkanError = useCallback((text: string) => setNotice({ type: 'error', text }), []);
+  const tutupPanel = useCallback(() => setPanel(null), []);
+  const tutupKonfirmasi = useCallback(() => setKonfirmasi(null), []);
+
+  const muat = useCallback(async () => {
+    setMenyegarkan(true);
+    try {
+      const r = await fetchPohonLokasi();
+      setItems(r.data);
+      setRingkasan(r.ringkasan);
+    } catch (e) {
+      tampilkanError(pesanError(e, 'Gagal memuat lokasi pelayanan.'));
+    } finally {
+      setMemuat(false);
+      setMenyegarkan(false);
+    }
+  }, [tampilkanError]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- pemuatan awal dari API
+    void muat();
+    fetchOpsiLokasi()
+      .then(setOpsi)
+      .catch((e: unknown) => tampilkanError(pesanError(e, 'Gagal memuat pilihan unit/poli.')));
+  }, [muat, tampilkanError]);
+
+  const { akar, peta } = useMemo(() => susunPohon(items), [items]);
+
+  // Saring: lokasi yang cocok + seluruh induknya (sebagai konteks).
+  const { tampil, cocok } = useMemo(() => {
+    if (!kunci && !status) return { tampil: null, cocok: null };
+    const k = kunci.toLowerCase();
+    const c = new Set(
+      items
+        .filter((x) => (!k || x.nama.toLowerCase().includes(k) || x.kode.toLowerCase().includes(k)) && (!status || x.status === status))
+        .map((x) => x.id),
+    );
+    const t = new Set(c);
+    c.forEach((id) => {
+      let induk = peta.get(id)?.item.indukId;
+      const lihat = new Set<number>([id]);
+      while (induk && !lihat.has(Number(induk))) {
+        lihat.add(Number(induk));
+        t.add(Number(induk));
+        induk = peta.get(Number(induk))?.item.indukId;
+      }
+    });
+    return { tampil: t, cocok: c };
+  }, [items, peta, kunci, status]);
+
+  const akarTampil = akar.filter((s) => !tampil || tampil.has(s.item.id));
+  const idInduk = useMemo(() => items.filter((x) => (peta.get(x.id)?.anak.length ?? 0) > 0).map((x) => x.id), [items, peta]);
+  const semuaTerlipat = idInduk.length > 0 && idInduk.every((id) => terlipat.has(id));
+
+  const lipat = useCallback(
+    (id: number) =>
+      setTerlipat((s) => {
+        const b = new Set(s);
+        if (b.has(id)) b.delete(id);
+        else b.add(id);
+        return b;
+      }),
+    [],
+  );
+  const kelola = useCallback((item: LokasiItem) => setPanel({ jenis: 'ubah', id: item.id }), []);
+  const tambahAnak = useCallback((item: LokasiItem) => setPanel({ jenis: 'baru', induk: item }), []);
+
+  const setelahSimpan = (u: LokasiItem, pesan: string, tutup: boolean) => {
+    setNotice({ type: 'success', text: pesan });
+    // Pastikan lokasi baru terlihat: buka induknya.
+    if (u.indukId) setTerlipat((s) => (s.has(Number(u.indukId)) ? new Set([...s].filter((x) => x !== Number(u.indukId))) : s));
+    if (tutup) setPanel(null);
+    void muat();
+  };
+
+  const ekspor = async () => {
+    setProses('ekspor');
+    try {
+      unduhBlob(`lokasi-pelayanan-${new Date().toISOString().slice(0, 10)}.csv`, await eksporLokasi({ search: kunci, status }));
+    } catch (e) {
+      tampilkanError(pesanError(e, 'Gagal mengekspor data.'));
+    } finally {
+      setProses(null);
+    }
+  };
+
+  const impor = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const { rows, headerValid } = bacaCsv(await file.text(), KOLOM_LOKASI, ['kode', 'nama']);
+    if (!headerValid) return tampilkanError('Kolom kode dan nama tidak ditemukan. Unduh template lalu isi sesuai kolomnya.');
+    if (rows.length === 0) return tampilkanError('File tidak berisi baris data.');
+    if (rows.length > MAKS_BARIS_IMPOR) return tampilkanError(`File berisi ${rows.length} baris. Maksimal ${MAKS_BARIS_IMPOR} baris per impor; pecah menjadi beberapa file.`);
+
+    setProses('impor');
+    setNotice({ type: 'info', text: `Mengimpor ${rows.length} baris…` });
+    try {
+      const h = await imporLokasi(rows);
+      setNotice({
+        type: h.gagal.length ? 'error' : 'success',
+        text: `Impor selesai: ${h.dibuat} lokasi baru, ${h.diubah} diperbarui, ${h.gagal.length} gagal.`,
+        detail: h.gagal.slice(0, 20).map((g) => `Baris ${g.baris}${g.kode ? ` (${g.kode})` : ''}: ${g.pesan}`),
+      });
+      void muat();
+    } catch (err) {
+      tampilkanError(pesanError(err, 'Gagal mengimpor file.'));
+    } finally {
+      setProses(null);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        {/* Ringkasan per tipe + aksi */}
+        <div className="flex flex-col gap-4 border-b border-slate-100 px-4 py-4 md:px-5 xl:flex-row xl:items-center xl:justify-between">
+          <RingkasanTipe ringkasan={ringkasan} />
+          <div className="flex shrink-0 flex-wrap gap-2">
+            <button type="button" onClick={() => unduhBlob('template-lokasi-pelayanan.csv', templateLokasi())} className={kelasTombolSekunder}>
+              <FileSpreadsheet className="h-4 w-4" /> Template
+            </button>
+            <button type="button" onClick={ekspor} disabled={proses !== null} className={kelasTombolSekunder}>
+              {proses === 'ekspor' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Ekspor
+            </button>
+            <input ref={fileRef} type="file" accept=".csv,text/csv" onChange={impor} className="hidden" />
+            <button type="button" onClick={() => fileRef.current?.click()} disabled={proses !== null} className={kelasTombolSekunder}>
+              {proses === 'impor' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />} Impor
+            </button>
+            <button type="button" onClick={() => setPanel({ jenis: 'baru', induk: null })} className={kelasTombolUtama}>
+              <Plus className="h-4 w-4" /> Tambah lokasi
+            </button>
           </div>
         </div>
+
+        {/* Pencarian + status + lipat */}
+        <div className="flex flex-col gap-2 border-b border-slate-100 px-4 py-3 sm:flex-row sm:items-center md:px-5">
+          <label className="relative block w-full sm:w-72">
+            <span className="sr-only">Cari nama atau kode lokasi</span>
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" aria-hidden />
+            <input
+              type="search"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Cari nama atau kode lokasi"
+              maxLength={100}
+              className={`${kelasInput} h-9 pl-8 text-xs`}
+            />
+          </label>
+          <div role="tablist" aria-label="Filter status" className="inline-flex self-start rounded-lg border border-slate-200 p-0.5 sm:self-auto">
+            {FILTER_STATUS.map((s) => (
+              <button
+                key={s.value || 'semua'}
+                type="button"
+                role="tab"
+                aria-selected={status === s.value}
+                onClick={() => setStatus(s.value)}
+                className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${kelasFokus} ${
+                  status === s.value ? 'bg-[#e6f6f9] text-[#00708a]' : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2 sm:ml-auto">
+            <button
+              type="button"
+              onClick={() => setTerlipat(semuaTerlipat ? new Set() : new Set(idInduk))}
+              disabled={tampil !== null || idInduk.length === 0}
+              className={`${kelasTombolSekunder} h-9 py-0`}
+            >
+              {semuaTerlipat ? <ChevronsUpDown className="h-3.5 w-3.5" /> : <ChevronsDownUp className="h-3.5 w-3.5" />}
+              {semuaTerlipat ? 'Buka semua' : 'Tutup semua'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void muat()}
+              aria-label="Muat ulang"
+              title="Muat ulang"
+              className={`hidden h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 sm:flex ${kelasFokus}`}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${menyegarkan ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {/* Denah */}
+        {memuat ? (
+          <div className="flex items-center justify-center gap-2 px-6 py-16 text-xs text-slate-500" role="status">
+            <Loader2 className="h-4 w-4 animate-spin text-[#009bb8]" /> Memuat lokasi…
+          </div>
+        ) : items.length === 0 ? (
+          <div className="px-6 py-16 text-center">
+            <p className="text-[13px] font-semibold text-slate-700">Belum ada lokasi pelayanan</p>
+            <p className="mx-auto mt-1 max-w-sm text-xs text-slate-500">Mulai dari gedung, lalu tambahkan lantai dan ruang di dalamnya. Atau impor sekaligus dari file CSV.</p>
+            <button type="button" onClick={() => setPanel({ jenis: 'baru', induk: null })} className={`${kelasTombolUtama} mt-4`}>
+              <Plus className="h-4 w-4" /> Tambah gedung
+            </button>
+          </div>
+        ) : akarTampil.length === 0 ? (
+          <div className="px-6 py-16 text-center">
+            <p className="text-[13px] font-semibold text-slate-700">Tidak ada lokasi yang cocok</p>
+            <p className="mt-1 text-xs text-slate-500">Ubah kata kunci atau status.</p>
+          </div>
+        ) : (
+          <ul className={`px-2 py-3 md:px-3 ${menyegarkan ? 'opacity-70 transition-opacity' : ''}`} aria-label="Denah lokasi pelayanan">
+            {akarTampil.map((s) => (
+              <BarisDenah
+                key={s.item.id}
+                s={s}
+                tampil={tampil}
+                cocok={cocok}
+                terlipat={terlipat}
+                kunci={kunci}
+                onLipat={lipat}
+                onKelola={kelola}
+                onTambahAnak={tambahAnak}
+                lihat={new Set()}
+              />
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <p className="px-1 text-[11px] leading-relaxed text-slate-400">
+        Gedung dan lantai hanya pengelompokan; pasien dilayani di ruang atau area. Lokasi tidak dihapus agar riwayat kunjungan tetap utuh, cukup dinonaktifkan.
+      </p>
+
+      {panel && (
+        <PanelLokasi
+          key={panel.jenis === 'ubah' ? `u-${panel.id}` : `b-${panel.induk?.id ?? 0}`}
+          mode={panel}
+          items={items}
+          peta={peta}
+          opsi={opsi}
+          onTutup={tutupPanel}
+          onTersimpan={setelahSimpan}
+          minta={setKonfirmasi}
+        />
       )}
+      {konfirmasi && <DialogKonfirmasi k={konfirmasi} onTutup={tutupKonfirmasi} onGalat={tampilkanError} />}
+      <Notice notice={notice} onClose={tutupNotice} />
     </div>
   );
 }

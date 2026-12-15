@@ -14,11 +14,36 @@ export const api = axios.create({
   headers: JSON_HEADERS,
 });
 
+// ---------------------------------------------------------------------------
+// Identitas perangkat (X-Device-Id): UUID acak per browser, dipakai backend untuk
+// Manajemen Perangkat Pegawai (sesi per perangkat, blokir perangkat). Bukan data pribadi.
+// ---------------------------------------------------------------------------
+const DEVICE_ID_KEY = 'taramedic.device-id';
+
+export const getDeviceId = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    let id = window.localStorage.getItem(DEVICE_ID_KEY);
+    if (!id || !/^[A-Za-z0-9-]{8,64}$/.test(id)) {
+      id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      window.localStorage.setItem(DEVICE_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    return null; // localStorage diblokir: backend memakai sidik user agent + IP
+  }
+};
+
 // Auto inject Bearer token dari cookie jika ada
 api.interceptors.request.use((config) => {
   if (typeof window !== 'undefined') {
     const token = Cookies.get('access_token');
     if (token) config.headers.Authorization = `Bearer ${token}`;
+
+    const deviceId = getDeviceId();
+    if (deviceId) config.headers['X-Device-Id'] = deviceId;
   }
 
   return config;
@@ -42,7 +67,7 @@ const refreshAccessToken = (): Promise<string | null> => {
       const { data } = await axios.post(
         `${API_BASE_URL}/auth/refresh`,
         { refresh_token: refreshToken },
-        { headers: JSON_HEADERS },
+        { headers: { ...JSON_HEADERS, ...(getDeviceId() ? { 'X-Device-Id': getDeviceId() as string } : {}) } },
       );
       const { access_token, refresh_token } = data.data.authorization;
 

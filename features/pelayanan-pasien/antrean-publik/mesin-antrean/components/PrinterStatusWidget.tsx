@@ -21,6 +21,7 @@ export interface PrinterStatusWidgetProps extends InstitutionConfig {
 const UNSUPPORTED_MESSAGE: Record<PrinterTransportType, string> = {
   bluetooth: 'Web Bluetooth tidak tersedia di browser ini. Gunakan Chrome atau Edge.',
   usb: 'WebUSB tidak tersedia di browser ini. Gunakan Chrome atau Edge lewat HTTPS.',
+  browser: 'Dialog cetak tidak tersedia di browser ini.',
 };
 
 export function PrinterStatusWidget({ className }: PrinterStatusWidgetProps) {

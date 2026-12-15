@@ -59,6 +59,7 @@ export type {
   LayananStatusKey,
   MasterLayananItem,
 } from '@/types/domain/layanan';
+import { isPengelola } from '@/types/role';
 export type LayananDetailTabKey = 'ringkasan' | 'tarif' | 'riwayat';
 
 /** Atribut tetap layanan operasional (sama untuk semua baris). */
@@ -176,7 +177,7 @@ const inputClass =
 export default function DaftarLayananMaster() {
   // Tombol ubah hanya untuk admin; backend tetap menegakkan izin.
   const bisaKelola = useAppSelector(
-    (s) => !!s.auth.user?.roles?.includes('admin'),
+    (s) => isPengelola(s.auth.user?.roles),
   );
 
   const [items, setItems] = useState<MasterLayananItem[]>([]);

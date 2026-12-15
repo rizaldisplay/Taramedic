@@ -5,14 +5,10 @@
 import React, { useEffect, useState } from 'react';
 import { Calendar, Clock, Minimize2, Scan } from 'lucide-react';
 import { PrinterStatusWidget } from './PrinterStatusWidget';
-
-const INSTITUTION_CONFIG = {
-  institutionName: 'Klinik Taramedic',
-  institutionAddress: 'Jl. Merdeka No. 10, Jakarta',
-  institutionPhone: '031-1234567',
-};
+import { useIdentitasKlinik } from '@/lib/printer/institution';
 
 export const KiosqHeader = () => {
+  const identitasKlinik = useIdentitasKlinik();
   const [now, setNow] = useState<Date | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -127,7 +123,7 @@ export const KiosqHeader = () => {
 
           {/* Widget Status & Koneksi Printer Thermal */}
           <div className="flex items-center rounded-xl bg-slate-900 shadow-xs shrink-0">
-            <PrinterStatusWidget {...INSTITUTION_CONFIG} />
+            <PrinterStatusWidget {...identitasKlinik} />
           </div>
         </div>
       </div>

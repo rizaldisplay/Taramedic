@@ -4,11 +4,12 @@ import React from 'react';
 import { useRouter } from 'next/navigation';
 import { SlidersHorizontal } from 'lucide-react';
 import { useAppSelector } from '@/store/hooks';
+import { isPengelola } from '@/types/role';
 
 /** Judul Kotak Persetujuan + tombol "Atur alur" (hanya admin; backend tetap membatasi). */
 export const Header: React.FC = () => {
   const router = useRouter();
-  const isAdmin = useAppSelector((s) => s.auth.user?.roles?.includes('admin') ?? false);
+  const isAdmin = useAppSelector((s) => isPengelola(s.auth.user?.roles));
 
   return (
     <header className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-1 font-sans">

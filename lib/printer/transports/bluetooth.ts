@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { PairedDevice } from '@/types/printer';
-import type { PrinterTransport } from './types';
+import type { PrinterTransport, TransportOptions } from './types';
 
 /**
  * Service UUID yang umum dipakai printer thermal BLE (RPP02, Feasycom, dan
@@ -20,6 +20,10 @@ const PRINTER_SERVICES = [
 const CHUNK_SIZE = 20;
 const CHUNK_DELAY_MS = 20;
 
+/** Service dari pengaturan + daftar umum; Web Bluetooth hanya membuka service yang didaftarkan. */
+const serviceList = (options: TransportOptions) =>
+  Array.from(new Set([options.bleServiceUuid?.toLowerCase(), ...PRINTER_SERVICES].filter((s): s is string => !!s)));
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function isNotFoundError(error: unknown): boolean {
@@ -28,7 +32,18 @@ function isNotFoundError(error: unknown): boolean {
 
 async function findWritableCharacteristic(
   server: BluetoothRemoteGATTServer,
+  options: TransportOptions = {},
 ): Promise<BluetoothRemoteGATTCharacteristic> {
+  // UUID dari pengaturan didahulukan; bila tidak cocok, cari characteristic tulis mana pun.
+  if (options.bleServiceUuid && options.bleCharacteristicUuid) {
+    try {
+      const service = await server.getPrimaryService(options.bleServiceUuid);
+      return await service.getCharacteristic(options.bleCharacteristicUuid);
+    } catch {
+      // lanjut ke pencarian otomatis
+    }
+  }
+
   const services = await server.getPrimaryServices();
 
   for (const service of services) {
@@ -77,7 +92,7 @@ export class BluetoothTransport implements PrinterTransport {
     this.disconnectHandler = handler;
   }
 
-  async pair(): Promise<PairedDevice | null> {
+  async pair(options: TransportOptions = {}): Promise<PairedDevice | null> {
     const bluetooth = this.getBluetooth();
 
     if (!bluetooth) {
@@ -89,7 +104,7 @@ export class BluetoothTransport implements PrinterTransport {
     try {
       device = await bluetooth.requestDevice({
         acceptAllDevices: true,
-        optionalServices: PRINTER_SERVICES,
+        optionalServices: serviceList(options),
       });
     } catch (error) {
       if (isNotFoundError(error)) {
@@ -99,10 +114,10 @@ export class BluetoothTransport implements PrinterTransport {
       throw error;
     }
 
-    return this.attach(device);
+    return this.attach(device, options);
   }
 
-  async reconnect(saved: PairedDevice): Promise<PairedDevice | null> {
+  async reconnect(saved: PairedDevice, options: TransportOptions = {}): Promise<PairedDevice | null> {
     const bluetooth = this.getBluetooth();
 
     // getDevices() belum tersedia di semua versi Chrome; kalau tidak ada,
@@ -114,7 +129,7 @@ export class BluetoothTransport implements PrinterTransport {
     const devices = await bluetooth.getDevices();
     const device = devices.find((item) => item.id === saved.id);
 
-    return device ? this.attach(device) : null;
+    return device ? this.attach(device, options) : null;
   }
 
   async write(data: Uint8Array): Promise<void> {
@@ -163,7 +178,7 @@ export class BluetoothTransport implements PrinterTransport {
     }
   }
 
-  private async attach(device: BluetoothDevice): Promise<PairedDevice> {
+  private async attach(device: BluetoothDevice, options: TransportOptions = {}): Promise<PairedDevice> {
     this.release();
 
     if (!device.gatt) {
@@ -174,7 +189,7 @@ export class BluetoothTransport implements PrinterTransport {
 
     try {
       const server = await device.gatt.connect();
-      this.characteristic = await findWritableCharacteristic(server);
+      this.characteristic = await findWritableCharacteristic(server, options);
       this.device = device;
     } catch (error) {
       device.removeEventListener('gattserverdisconnected', this.handleGattDisconnected);

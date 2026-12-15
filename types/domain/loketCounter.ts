@@ -37,3 +37,35 @@ export interface LoketOptions {
   /** Poli aktif untuk pilihan "Unit / Poli". */
   poli: { value: number; label: string }[];
 }
+
+/* ---------------------------------------------------------------------------
+ * Papan loket (GET /loket-counter/papan) — field tambahan LoketItem saat dimuat lengkap.
+ * ------------------------------------------------------------------------- */
+
+export interface LayananAntrean {
+  id: number;
+  /** Huruf awalan nomor antrean, mis. A. */
+  kode: string;
+  nama: string;
+  aktif: boolean;
+}
+
+export interface LoketPapan extends LoketItem {
+  urutan: number;
+  layanan: LayananAntrean[];
+  dipakaiOleh: { nama: string; sejak: string | null } | null;
+  dilayaniHariIni: number;
+}
+
+export interface RingkasanPapanLoket {
+  total: number;
+  aktif: number;
+  dipakai: number;
+  perTipe: Record<TipeLoket, { total: number; aktif: number }>;
+}
+
+export interface PapanLoketResponse {
+  data: LoketPapan[];
+  ringkasan: RingkasanPapanLoket;
+  opsiLayanan: LayananAntrean[];
+}

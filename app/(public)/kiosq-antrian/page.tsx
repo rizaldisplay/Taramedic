@@ -5,6 +5,7 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAnnouncement } from "@/hooks/useAnnouncement";
+import { usePerangkatPublik } from "@/hooks/usePerangkatPublik";
 import { useQueueRealtime } from "@/hooks/use-queue-realtime";
 import type { AnnouncementSettings } from "@/types/announcement";
 import { DEFAULT_CONFIG } from "@/features/pelayanan-pasien/antrean-publik/layar-antrean/components/SettingLayar";
@@ -118,6 +119,24 @@ function useDisplayBoard(unitId: string) {
   return { board, refresh };
 }
 
+/**
+ * Apakah browser sudah mengizinkan suara tanpa sentuhan baru: ada interaksi sebelumnya di dokumen ini
+ * (mis. klik "Hubungkan perangkat" lalu pindah halaman tanpa reload) atau kebijakan autoplay mengizinkan
+ * (browser kiosk dengan --autoplay-policy=no-user-gesture-required).
+ */
+function bisaPutarSuara(): boolean {
+  const nav = navigator as Navigator & {
+    userActivation?: { hasBeenActive: boolean };
+    getAutoplayPolicy?: (tipe: string) => string;
+  };
+  try {
+    if (nav.getAutoplayPolicy?.("mediaelement") === "allowed") return true;
+  } catch {
+    // belum didukung
+  }
+  return nav.userActivation?.hasBeenActive ?? false;
+}
+
 function enterFullScreen() {
   if (document.fullscreenElement) return;
   document.documentElement.requestFullscreen?.().catch(() => {});
@@ -218,9 +237,19 @@ function QueueBoard({
   acceptAnnouncement,
   onRealtimeUpdate,
 }: QueueBoardProps) {
+  // Tanpa layar pembuka: papan langsung tampil. Browser hanya mengizinkan suara (TTS) setelah ada
+  // sentuhan PADA HALAMAN INI — mis. klik "Hubungkan" saat pairing dengan kode (navigasi SPA tetap
+  // membawa izin itu) atau browser kiosk dengan autoplay diizinkan. Bila belum, papan tetap tampil
+  // dan panggilan ditahan di antrean suara sampai layar disentuh sekali (lihat pita di atas papan).
+  const [izinSuara, setIzinSuara] = useState<"cek" | "boleh" | "perlu-sentuh">("cek");
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- izin autoplay hanya bisa dibaca di browser
+    setIzinSuara(autostart || bisaPutarSuara() ? "boleh" : "perlu-sentuh");
+  }, [autostart]);
+
   const { currentCall, unlocked, unlock, ttsStatus } = useAnnouncement(
     DISPLAY_SETTINGS,
-    { autostart, serverCall },
+    { autostart: izinSuara === "boleh", serverCall },
   );
 
   // Echo tersambung sejak awal; payload yang datang sebelum audio dibuka
@@ -248,7 +277,7 @@ function QueueBoard({
   const showPanel = contentPanel === "doctor_schedule" || (contentPanel === "youtube" && Boolean(youtubeUrl));
 
   // Full screen hanya bisa diminta dari klik pengguna (aturan browser),
-  // jadi dipicu oleh tombol "Mulai Layar Antrean".
+  // jadi dipicu oleh sentuhan pertama pada layar (lihat `perluSentuh`).
   const handleStart = () => {
     if (autoFullScreen) enterFullScreen();
     void unlock();
@@ -280,36 +309,23 @@ function QueueBoard({
     return () => clearTimeout(timer);
   }, [callKey, unlocked]);
 
-  // Layar Interaksi Pertama (Wajib untuk Autoplay Policy)
-  if (!unlocked) {
-    return (
-      <div className="flex flex-col h-screen w-full items-center justify-center bg-slate-50 text-slate-800">
-        <img
-          src={LOGO_SRC}
-          alt="Taramedic Logo"
-          className="h-24 w-auto object-contain mb-8"
-        />
-        <h1 className="text-3xl font-bold mb-2">
-          Sistem Antrean & Layar Informasi
-        </h1>
-        <p className="text-slate-500 mb-10">Klinik Taramedic</p>
-        <button
-          type="button"
-          onClick={handleStart}
-          className="bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-5 px-10 rounded-full text-xl shadow-xl transition-transform transform hover:scale-105 flex items-center gap-3"
-        >
-          <Monitor className="w-6 h-6" />
-          Mulai Layar Antrean
-        </button>
-        {showAudioReminder && (
-          <p className="text-sm text-slate-400 mt-6">
-            *Sistem membutuhkan interaksi pengguna untuk mengaktifkan pemanggilan
-            suara (Audio TTS)
-          </p>
-        )}
-      </div>
-    );
-  }
+  // Pertama sentuh: bila browser belum mengizinkan suara, sentuhan/tombol pertama di mana saja
+  // menyalakan suara (+ layar penuh). Panggilan yang masuk sebelumnya tetap antre, tidak hilang.
+  useEffect(() => {
+    if (izinSuara !== "perlu-sentuh") return;
+    const aktifkan = () => {
+      handleStart();
+      setIzinSuara("boleh");
+    };
+    window.addEventListener("pointerdown", aktifkan, { once: true });
+    window.addEventListener("keydown", aktifkan, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", aktifkan);
+      window.removeEventListener("keydown", aktifkan);
+    };
+    // handleStart dibuat ulang tiap render; cukup dipasang sekali per status izin.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [izinSuara]);
 
   // Data yang ditampilkan
   const currentQueue = currentCall?.ticket_number ?? "---";
@@ -350,6 +366,15 @@ function QueueBoard({
   return (
     <>
       <CustomAnimations />
+      {izinSuara === "perlu-sentuh" && showAudioReminder && (
+        <div
+          role="status"
+          className="fixed top-28 left-1/2 z-50 -translate-x-1/2 inline-flex items-center gap-3 rounded-full bg-[#0f3d56] px-6 py-3 text-base font-semibold text-white shadow-xl"
+        >
+          <Volume2 className="w-5 h-5 text-cyan-300 animate-pulse" />
+          Sentuh layar sekali untuk menyalakan suara panggilan
+        </div>
+      )}
       <div className="h-screen w-screen bg-slate-50 flex flex-col font-sans overflow-hidden text-slate-800">
         {/* ================= HEADER ================= */}
         <header className="h-24 bg-white flex items-center justify-between px-8 shadow-sm relative z-10 shrink-0 border-b border-slate-100">
@@ -616,7 +641,11 @@ export default function Page() {
 }
 
 function QueueBoardPage() {
+  // Heartbeat perangkat + arahkan ke halaman pairing bila backend mewajibkan perangkat terhubung.
+  usePerangkatPublik("display");
   const searchParams = useSearchParams();
+  // ?autostart=1 memaksa suara langsung aktif (browser kiosk dengan autoplay diizinkan). Tanpa itu
+  // papan tetap langsung tampil; izin suara dideteksi otomatis oleh QueueBoard.
   const autostart = searchParams.get("autostart") === "1";
   const requestedUnit = searchParams.get("unit") ?? "all";
   const displayConfig = useDisplayConfig(searchParams.get("unit"));

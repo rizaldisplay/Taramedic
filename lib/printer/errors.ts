@@ -35,7 +35,7 @@ export function describePrinterError(error: unknown, transport: PrinterTransport
     if (name === 'NotFoundError') {
       return 'Printer USB tidak ditemukan. Cek kabel lalu coba lagi.';
     }
-  } else {
+  } else if (transport === 'bluetooth') {
     if (name === 'NetworkError') {
       return 'Gagal tersambung ke printer. Pastikan printer menyala dan dekat dengan perangkat.';
     }

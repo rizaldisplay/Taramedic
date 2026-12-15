@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -15,152 +15,76 @@ import {
   UserX,
   X,
 } from 'lucide-react';
+import { useAppSelector } from '@/store/hooks';
+import { isSuperadmin, type Role } from '@/types/role';
+import type { OpsiPengguna, Pengguna } from '@/types/domain/pengguna';
+import { Notice, type NoticeState } from '@/features/data-master/farmasi/components/Notice';
+import { useDebouncedValue, useServerList } from '@/features/data-master/farmasi/components/useServerList';
+import {
+  aturAksesPengguna,
+  fetchOpsiPengguna,
+  fetchPengguna,
+  pesanError,
+  ubahStatusPengguna,
+} from '../services/penggunaApi';
 
 export type StaffAccountStatusKey = 'aktif' | 'nonaktif';
 
-export type StaffRoleKey =
-  | 'Dokter'
-  | 'Admin Sistem'
-  | 'Petugas Pendaftaran'
-  | 'Farmasi'
-  | 'Pengelola Pembelian & Pengadaan'
-  | 'Perawat'
-  | 'Kasir & Billing';
+/** Peran sistem = enum Role (8 peran), sama dengan backend UserRole. */
+export type StaffRoleKey = `${Role}`;
 
 export interface StaffAccountItem {
-  id: string;
+  id: number;
   initials: string;
   namaPegawai: string;
   usernameEmail: string;
   profesi: string;
   jabatan?: string;
   unitKerja?: string;
+  unitKerjaId?: number;
+  /** Nilai peran (dikirim ke API). */
   role: StaffRoleKey;
+  /** Label peran untuk tampilan. */
+  roleLabel: string;
   status: StaffAccountStatusKey;
+  akunSendiri: boolean;
 }
 
-const DEFAULT_STAFF_ACCOUNTS: StaffAccountItem[] = [
-  {
-    id: 'stf-1',
-    initials: 'DA',
-    namaPegawai: 'dr. Altharrazka Kenigara Rizfani',
-    usernameEmail: 'althar@gmail.com',
-    profesi: 'Dokter Umum',
-    jabatan: 'Dokter',
-    unitKerja: 'Poli Umum',
-    role: 'Dokter',
-    status: 'aktif',
-  },
-  {
-    id: 'stf-2',
-    initials: 'BS',
-    namaPegawai: 'Budi Santoso S.Kom.',
-    usernameEmail: 'budi@taramedic.id',
-    profesi: 'Staf Pendaftaran',
-    jabatan: undefined,
-    unitKerja: undefined,
-    role: 'Admin Sistem',
-    status: 'aktif',
-  },
-  {
-    id: 'stf-3',
-    initials: 'DP',
-    namaPegawai: 'Dimas Pratama A.Md.Farm.',
-    usernameEmail: 'dimas.pendaftaran@taramedic.id',
-    profesi: 'Tenaga Teknis Kefarmasian',
-    jabatan: undefined,
-    unitKerja: undefined,
-    role: 'Petugas Pendaftaran',
-    status: 'aktif',
-  },
-  {
-    id: 'stf-4',
-    initials: 'AO',
-    namaPegawai: 'Apt. Opik Savalas',
-    usernameEmail: 'opik@taramedic.id',
-    profesi: 'Apoteker',
-    jabatan: undefined,
-    unitKerja: undefined,
-    role: 'Farmasi',
-    status: 'aktif',
-  },
-  {
-    id: 'stf-5',
-    initials: 'RM',
-    namaPegawai: 'Rina Maharani S.Kep., Ns.',
-    usernameEmail: 'rina.pengadaan@taramedic.id',
-    profesi: 'Perawat',
-    jabatan: undefined,
-    unitKerja: undefined,
-    role: 'Pengelola Pembelian & Pengadaan',
-    status: 'aktif',
-  },
-  {
-    id: 'stf-6',
-    initials: 'SN',
-    namaPegawai: 'Siti Nurhaliza A.Md.Keb.',
-    usernameEmail: 'siti.kia@taramedic.id',
-    profesi: 'Bidan',
-    jabatan: 'Bidan Pelaksana',
-    unitKerja: 'Poli KIA & KB',
-    role: 'Perawat',
-    status: 'aktif',
-  },
-  {
-    id: 'stf-7',
-    initials: 'AW',
-    namaPegawai: 'Andi Wijaya S.E.',
-    usernameEmail: 'andi.kasir@taramedic.id',
-    profesi: 'Staf Administrasi & Keuangan',
-    jabatan: 'Koordinator Kasir',
-    unitKerja: 'Kasir & Billing',
-    role: 'Kasir & Billing',
-    status: 'aktif',
-  },
-  {
-    id: 'stf-8',
-    initials: 'DR',
-    namaPegawai: 'drg. Ratna Kumalasari',
-    usernameEmail: 'ratna.gigi@taramedic.id',
-    profesi: 'Dokter Gigi',
-    jabatan: 'Dokter Gigi',
-    unitKerja: 'Poli Gigi',
-    role: 'Dokter',
-    status: 'aktif',
-  },
-];
+/** Inisial dari dua kata pertama nama (termasuk gelar depan, mis. "dr. Altharrazka" -> DA). */
+const inisial = (nama: string) =>
+  nama
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((k) => k.replace(/[^\p{L}\p{N}]/gu, '').charAt(0))
+    .join('')
+    .toUpperCase() || '?';
 
-const ROLE_OPTIONS: StaffRoleKey[] = [
-  'Dokter',
-  'Admin Sistem',
-  'Petugas Pendaftaran',
-  'Farmasi',
-  'Pengelola Pembelian & Pengadaan',
-  'Perawat',
-  'Kasir & Billing',
-];
-
-const UNIT_KERJA_OPTIONS = [
-  '',
-  'Poli Umum',
-  'Poli Gigi',
-  'Poli KIA & KB',
-  'Instalasi Farmasi',
-  'Laboratorium',
-  'Pendaftaran & Rekam Medis',
-  'Kasir & Billing',
-];
+const keItem = (p: Pengguna): StaffAccountItem => ({
+  id: p.id,
+  initials: inisial(p.nama),
+  namaPegawai: p.nama,
+  usernameEmail: p.email || p.username,
+  profesi: p.profesi ?? '',
+  jabatan: p.jabatan ?? undefined,
+  unitKerja: p.unitKerja?.nama,
+  unitKerjaId: p.unitKerja?.id,
+  role: p.role,
+  roleLabel: p.roleLabel,
+  status: p.status,
+  akunSendiri: p.akunSendiri,
+});
 
 export default function DaftarAkunStaf({
-  initialAccounts = DEFAULT_STAFF_ACCOUNTS,
-  isSuperAdmin = true,
   onUpdateAccount,
 }: {
-  initialAccounts?: StaffAccountItem[];
-  isSuperAdmin?: boolean;
   onUpdateAccount?: (account: StaffAccountItem) => void;
 }) {
-  const [accounts, setAccounts] = useState<StaffAccountItem[]>(initialAccounts);
+  // Hanya admin yang boleh menetapkan peran (backend tetap memeriksa ulang setiap aksi).
+  const isSuperAdmin = useAppSelector((s) => isSuperadmin(s.auth.user?.roles));
+  const [notice, setNotice] = useState<NoticeState | null>(null);
+  const tutupNotice = useCallback(() => setNotice(null), []);
+  const tampilkanError = useCallback((text: string) => setNotice({ type: 'error', text }), []);
 
   // Pencarian, Filter Status & Pagination
   const [searchQuery, setSearchQuery] = useState('');
@@ -169,12 +93,39 @@ export default function DaftarAkunStaf({
   >('aktif');
   const [pageSize, setPageSize] = useState<number>(5);
   const [currentPage, setCurrentPage] = useState<number>(1);
+  const q = useDebouncedValue(searchQuery.trim());
+
+  const daftar = useServerList(
+    () =>
+      fetchPengguna({
+        q,
+        status: statusFilter === 'ALL' ? 'semua' : statusFilter,
+        page: currentPage,
+        limit: pageSize,
+      }),
+    `${q}|${statusFilter}|${currentPage}|${pageSize}`,
+    tampilkanError,
+  );
+  const accounts = useMemo(() => daftar.items.map(keItem), [daftar.items]);
+
+  // Opsi peran & unit kerja (master Unit/Poli aktif)
+  const [opsi, setOpsi] = useState<OpsiPengguna>({ role: [], unitKerja: [] });
+  useEffect(() => {
+    let batal = false;
+    fetchOpsiPengguna()
+      .then((o) => !batal && setOpsi(o))
+      .catch(() => undefined); // daftar sudah menampilkan error akses bila ada
+    return () => {
+      batal = true;
+    };
+  }, []);
 
   // Dropdown Aksi Baris & Modal Penetapan Peran / Penempatan
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<number | null>(null);
   const [editingAccount, setEditingAccount] = useState<StaffAccountItem | null>(
     null,
   );
+  const [saving, setSaving] = useState(false);
 
   // Tutup dropdown aksi saat klik di luar
   useEffect(() => {
@@ -184,52 +135,68 @@ export default function DaftarAkunStaf({
     return () => window.removeEventListener('click', handleOutsideClick);
   }, [openMenuId]);
 
-  // Filter Data Akun Staf
-  const filteredAccounts = useMemo(() => {
-    return accounts.filter((acc) => {
-      if (statusFilter !== 'ALL' && acc.status !== statusFilter) {
-        return false;
-      }
-
-      if (searchQuery.trim() !== '') {
-        const q = searchQuery.toLowerCase();
-        const match =
-          acc.namaPegawai.toLowerCase().includes(q) ||
-          acc.usernameEmail.toLowerCase().includes(q) ||
-          acc.profesi.toLowerCase().includes(q) ||
-          (acc.jabatan ?? '').toLowerCase().includes(q) ||
-          (acc.unitKerja ?? '').toLowerCase().includes(q) ||
-          acc.role.toLowerCase().includes(q);
-        if (!match) return false;
-      }
-
-      return true;
-    });
-  }, [accounts, statusFilter, searchQuery]);
-
-  // Pagination Calculation
-  const totalItems = filteredAccounts.length;
-  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  // Pagination dari server
+  const totalItems = daftar.meta.totalData;
+  const totalPages = Math.max(1, daftar.meta.lastPage);
   const safePage = Math.min(currentPage, totalPages);
-
-  const paginatedAccounts = useMemo(() => {
-    const startIdx = (safePage - 1) * pageSize;
-    return filteredAccounts.slice(startIdx, startIdx + pageSize);
-  }, [filteredAccounts, safePage, pageSize]);
+  const paginatedAccounts = accounts;
 
   const startNumber = totalItems === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const endNumber = Math.min(safePage * pageSize, totalItems);
 
-  const handleToggleAccountStatus = (target: StaffAccountItem) => {
-    const nextStatus: StaffAccountStatusKey =
-      target.status === 'aktif' ? 'nonaktif' : 'aktif';
-    const updated: StaffAccountItem = { ...target, status: nextStatus };
+  // Halaman terakhir bisa kosong setelah akun dinonaktifkan: mundur ke halaman yang ada.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sinkron dengan meta dari server
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
 
-    setAccounts((prev) =>
-      prev.map((acc) => (acc.id === target.id ? updated : acc)),
-    );
-    onUpdateAccount?.(updated);
+  const unitOptions = useMemo(() => {
+    const list = [...opsi.unitKerja];
+    // Unit yang sudah terpasang tetap tampil walau kini nonaktif.
+    if (editingAccount?.unitKerjaId && !list.some((u) => u.id === editingAccount.unitKerjaId)) {
+      list.push({ id: editingAccount.unitKerjaId, nama: editingAccount.unitKerja ?? `Unit #${editingAccount.unitKerjaId}` });
+    }
+    return list;
+  }, [opsi.unitKerja, editingAccount]);
+
+  const roleOptions = opsi.role.length
+    ? opsi.role
+    : editingAccount
+      ? [{ value: editingAccount.role, label: editingAccount.roleLabel }]
+      : [];
+
+  const handleToggleAccountStatus = async (target: StaffAccountItem) => {
     setOpenMenuId(null);
+    const aktif = target.status !== 'aktif';
+    try {
+      const res = await ubahStatusPengguna(target.id, aktif);
+      onUpdateAccount?.(keItem(res.data));
+      setNotice({ type: 'success', text: res.message });
+      daftar.reload();
+    } catch (e) {
+      tampilkanError(pesanError(e, 'Gagal mengubah status akun.'));
+    }
+  };
+
+  const handleSimpanAkses = async (akun: StaffAccountItem) => {
+    setSaving(true);
+    try {
+      const res = await aturAksesPengguna(akun.id, {
+        profesi: akun.profesi,
+        jabatan: akun.jabatan ?? null,
+        unitKerjaId: akun.unitKerjaId ?? null,
+        role: akun.role,
+      });
+      const baru = keItem(res.data);
+      daftar.setItems((prev) => prev.map((p) => (p.id === res.data.id ? res.data : p)));
+      onUpdateAccount?.(baru);
+      setEditingAccount(null);
+      setNotice({ type: 'success', text: res.message });
+    } catch (e) {
+      tampilkanError(pesanError(e, 'Gagal menyimpan peran & penempatan.'));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -322,15 +289,19 @@ export default function DaftarAkunStaf({
               </tr>
             </thead>
 
-            <tbody className="divide-y divide-slate-200/70 text-xs">
+            <tbody
+              aria-busy={daftar.refreshing}
+              className={`divide-y divide-slate-200/70 text-xs${daftar.refreshing ? ' opacity-60 transition-opacity' : ' transition-opacity'}`}
+            >
               {paginatedAccounts.length === 0 ? (
                 <tr>
                   <td
                     colSpan={8}
                     className="py-12 px-6 text-center text-slate-400"
                   >
-                    Tidak ada akun staf yang sesuai dengan pencarian atau filter
-                    status.
+                    {daftar.loading
+                      ? 'Memuat akun staf…'
+                      : 'Tidak ada akun staf yang sesuai dengan pencarian atau filter status.'}
                   </td>
                 </tr>
               ) : (
@@ -372,7 +343,7 @@ export default function DaftarAkunStaf({
                       {/* PROFESI / JABATAN */}
                       <td className="px-3 py-4 align-middle whitespace-nowrap">
                         <p className="font-bold text-[#0f3d56] leading-snug">
-                          {acc.profesi}
+                          {acc.profesi || 'Profesi belum diisi'}
                         </p>
                         <p className="text-[11px] text-slate-400 mt-0.5">
                           {acc.jabatan || 'Jabatan belum diisi'}
@@ -395,7 +366,7 @@ export default function DaftarAkunStaf({
                       {/* ROLE */}
                       <td className="px-3 py-4 align-middle whitespace-nowrap">
                         <span className="inline-flex items-center px-3 py-1 rounded-full bg-[#eef6fd] border border-sky-200/70 text-[11px] font-bold text-[#1d70b8]">
-                          {acc.role}
+                          {acc.roleLabel}
                         </span>
                       </td>
 
@@ -449,7 +420,13 @@ export default function DaftarAkunStaf({
                             <button
                               type="button"
                               onClick={() => handleToggleAccountStatus(acc)}
-                              className={`w-full px-3.5 py-2 flex items-center gap-2 font-semibold cursor-pointer ${
+                              disabled={acc.akunSendiri && acc.status === 'aktif'}
+                              title={
+                                acc.akunSendiri && acc.status === 'aktif'
+                                  ? 'Akun sendiri tidak dapat dinonaktifkan'
+                                  : undefined
+                              }
+                              className={`w-full px-3.5 py-2 flex items-center gap-2 font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                 acc.status === 'aktif'
                                   ? 'text-rose-600 hover:bg-rose-50/70'
                                   : 'text-emerald-700 hover:bg-emerald-50/70'
@@ -619,13 +596,7 @@ export default function DaftarAkunStaf({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                setAccounts((prev) =>
-                  prev.map((acc) =>
-                    acc.id === editingAccount.id ? editingAccount : acc,
-                  ),
-                );
-                onUpdateAccount?.(editingAccount);
-                setEditingAccount(null);
+                if (!saving) void handleSimpanAkses(editingAccount);
               }}
               className="p-5 space-y-3.5 text-xs"
             >
@@ -687,19 +658,21 @@ export default function DaftarAkunStaf({
                     Unit Kerja
                   </label>
                   <select
-                    value={editingAccount.unitKerja ?? ''}
-                    onChange={(e) =>
+                    value={editingAccount.unitKerjaId ?? ''}
+                    onChange={(e) => {
+                      const id = Number(e.target.value) || undefined;
                       setEditingAccount({
                         ...editingAccount,
-                        unitKerja: e.target.value || undefined,
-                      })
-                    }
+                        unitKerjaId: id,
+                        unitKerja: unitOptions.find((u) => u.id === id)?.nama,
+                      });
+                    }}
                     className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#009bb8]"
                   >
                     <option value="">Belum ada penempatan aktif</option>
-                    {UNIT_KERJA_OPTIONS.filter(Boolean).map((unit) => (
-                      <option key={unit} value={unit}>
-                        {unit}
+                    {unitOptions.map((unit) => (
+                      <option key={unit.id} value={unit.id}>
+                        {unit.nama}
                       </option>
                     ))}
                   </select>
@@ -710,19 +683,26 @@ export default function DaftarAkunStaf({
                     Role Sistem
                   </label>
                   <select
-                    disabled={!isSuperAdmin}
+                    disabled={!isSuperAdmin || editingAccount.akunSendiri}
+                    title={
+                      editingAccount.akunSendiri
+                        ? 'Peran akun sendiri tidak dapat diubah'
+                        : undefined
+                    }
                     value={editingAccount.role}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const role = e.target.value as StaffRoleKey;
                       setEditingAccount({
                         ...editingAccount,
-                        role: e.target.value as StaffRoleKey,
-                      })
-                    }
+                        role,
+                        roleLabel: roleOptions.find((r) => r.value === role)?.label ?? role,
+                      });
+                    }}
                     className="w-full bg-white disabled:bg-slate-50 disabled:text-slate-400 border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#009bb8]"
                   >
-                    {ROLE_OPTIONS.map((roleOpt) => (
-                      <option key={roleOpt} value={roleOpt}>
-                        {roleOpt}
+                    {roleOptions.map((roleOpt) => (
+                      <option key={roleOpt.value} value={roleOpt.value}>
+                        {roleOpt.label}
                       </option>
                     ))}
                   </select>
@@ -739,15 +719,17 @@ export default function DaftarAkunStaf({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#009bb8] hover:bg-[#00859e] text-white font-semibold cursor-pointer"
+                  disabled={saving}
+                  className="px-4 py-2 rounded-lg bg-[#009bb8] hover:bg-[#00859e] text-white font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                 >
-                  Simpan Perubahan
+                  {saving ? 'Menyimpan…' : 'Simpan Perubahan'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+      <Notice notice={notice} onClose={tutupNotice} />
     </div>
   );
 }

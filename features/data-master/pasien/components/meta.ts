@@ -27,5 +27,6 @@ export const ALASAN_NONAKTIF = [
   { value: 'lainnya', label: 'Lainnya', hint: 'Wajib menuliskan catatan.' },
 ] as const;
 
-/** Hanya admin & perawat (petugas pendaftaran) yang boleh menambah/mengubah identitas pasien. */
-export const bisaKelola = (roles: string[] | undefined) => !!roles?.some((r) => r === 'admin' || r === 'perawat');
+/** Sama dengan PatientPolicy::create: Superadmin, Admin Sistem, Perawat, Petugas Pendaftaran. */
+export const bisaKelola = (roles: string[] | undefined) =>
+  !!roles?.some((r) => r === 'admin' || r === 'admin_sistem' || r === 'perawat' || r === 'pendaftaran');

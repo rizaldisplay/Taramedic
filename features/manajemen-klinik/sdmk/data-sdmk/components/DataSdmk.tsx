@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarClock,
   ChevronDown,
@@ -24,6 +24,25 @@ import {
   UserX,
   X,
 } from 'lucide-react';
+import { useAppDispatch } from '@/store/hooks';
+import { openWizardCreate, openWizardEdit } from '@/features/data-master/umum/master-sdmk/slices/sdmkSlice';
+import WizardSdmk from './wizard/WizardSdmk';
+import { kelasMemuatUlang, useDebouncedValue } from '@/features/data-master/farmasi/components/useServerList';
+import { DialogKonfirmasi, type Konfirmasi } from '@/features/manajemen-klinik/organisasi/shared/ui';
+import type { RosterSdmkResponse, SdmkRosterApi, SdmkStats, StatusSdmk } from '@/types/domain/sdmk';
+import {
+  eksporRosterSdmk,
+  fetchKandidatDataUji,
+  fetchNikSdmk,
+  fetchRosterSdmk,
+  fetchStatsSdmk,
+  hapusSdmkTidakAktif,
+  periksaBerkasSdmk,
+  pesanError,
+  tandaiDataUji,
+  unduhBlob,
+  type FilterRoster,
+} from '../services/dataSdmkApi';
 
 export type SdmkGenderKey = 'laki_laki' | 'perempuan' | 'belum_diketahui';
 export type SdmkStatusKey = 'aktif' | 'tidak_aktif';
@@ -51,178 +70,12 @@ export interface SdmkRosterItem {
   isSynced: boolean;
   isTestData?: boolean;
   hasPendingFile?: boolean;
+  /** Status SDMK apa adanya dari backend (Aktif, Tidak Aktif, Cuti, Berakhir Kontrak). */
+  statusLabel?: StatusSdmk;
+  /** false = SDMK draf dari pendaftaran ringkas; identitas lengkap belum diisi. */
+  identitasLengkap?: boolean;
 }
 
-const DEFAULT_SDMK_ROSTER: SdmkRosterItem[] = [
-  {
-    id: 'sdmk-1',
-    kodeSdmk: 'SDMK-0223',
-    nama: 'dr. Altharrazka Kenigara Rizfan',
-    nik: '9999000000000001',
-    nomorStr: '3111100123456789',
-    jenisKelamin: 'laki_laki',
-    profesi: 'Dokter Umum',
-    kompetensi: 'Pelayanan medis umum',
-    statusSip: 'Valid',
-    jumlahSip: 1,
-    unitPoli: 'Poli Umum',
-    fasilitas: 'Klinik Taramedika',
-    status: 'aktif',
-    isSynced: false,
-    isTestData: false,
-  },
-  {
-    id: 'sdmk-2',
-    kodeSdmk: 'SDMK-0231',
-    nama: 'Budi Santoso, S.Kom.',
-    nik: '9999000000000009',
-    jenisKelamin: 'laki_laki',
-    profesi: 'Staf Pendaftaran',
-    kompetensi: 'Administrasi Rumah Sakit',
-    statusSip: 'Menunggu verifikasi',
-    jumlahSip: 0,
-    unitPoli: 'Poli Umum',
-    fasilitas: 'Klinik Taramedika',
-    status: 'aktif',
-    isSynced: false,
-    isTestData: false,
-  },
-  {
-    id: 'sdmk-3',
-    kodeSdmk: 'SDMK-0229',
-    nama: 'Dimas Pratama, A.Md.Farm.',
-    nik: '9999000000000007',
-    nomorStr: '19950412/STRTTK/2023',
-    jenisKelamin: 'laki_laki',
-    profesi: 'Tenaga Teknis Kefarmasian',
-    kompetensi: 'Pelayanan kefarmasian',
-    statusSip: 'Menunggu verifikasi',
-    jumlahSip: 1,
-    unitPoli: 'Poli Umum',
-    fasilitas: 'Klinik Taramedika',
-    status: 'aktif',
-    isSynced: false,
-    isTestData: false,
-  },
-  {
-    id: 'sdmk-4',
-    kodeSdmk: 'SDMK-0230',
-    nama: 'Maya Lestari, A.Md.Kep.',
-    nik: '9999000000000008',
-    nomorStr: '1301521234567890',
-    jenisKelamin: 'perempuan',
-    profesi: 'Perawat',
-    kompetensi: 'Asuhan keperawatan',
-    statusSip: 'Menunggu verifikasi',
-    jumlahSip: 1,
-    unitPoli: 'Poli Umum',
-    fasilitas: 'Klinik Taramedika',
-    status: 'aktif',
-    isSynced: false,
-    isTestData: false,
-  },
-  {
-    id: 'sdmk-5',
-    kodeSdmk: 'SDMK-0227',
-    nama: 'drg. Nadia Prameswari',
-    nik: '9999000000000005',
-    nomorStr: '3121100223456781',
-    jenisKelamin: 'perempuan',
-    profesi: 'Dokter Gigi',
-    kompetensi: 'Pelayanan kesehatan gigi',
-    statusSip: 'Menunggu verifikasi',
-    jumlahSip: 1,
-    unitPoli: 'Poli Umum',
-    fasilitas: 'Klinik Taramedika',
-    status: 'aktif',
-    isSynced: false,
-    isTestData: false,
-  },
-  {
-    id: 'sdmk-6',
-    kodeSdmk: 'SDMK-0224',
-    nama: 'apt. Rina Wulandari, S.Farm.',
-    nik: '9999000000000002',
-    nomorStr: '19940819/STRA/2022',
-    jenisKelamin: 'perempuan',
-    profesi: 'Apoteker',
-    kompetensi: 'Pelayanan farmasi klinis',
-    statusSip: 'Menunggu verifikasi',
-    jumlahSip: 1,
-    unitPoli: 'Farmasi',
-    fasilitas: 'Klinik Taramedika',
-    status: 'aktif',
-    isSynced: false,
-    isTestData: false,
-  },
-  {
-    id: 'sdmk-7',
-    kodeSdmk: 'SDMK-0225',
-    nama: 'dr. Fajar Nugroho',
-    nik: '9999000000000003',
-    nomorStr: '3111100998877665',
-    jenisKelamin: 'laki_laki',
-    profesi: 'Dokter Umum',
-    kompetensi: 'Pelayanan medis umum',
-    statusSip: 'Menunggu verifikasi',
-    jumlahSip: 1,
-    unitPoli: 'Poli Umum',
-    fasilitas: 'Klinik Taramedika',
-    status: 'aktif',
-    isSynced: false,
-    isTestData: false,
-  },
-  {
-    id: 'sdmk-8',
-    kodeSdmk: 'SDMK-0226',
-    nama: 'Siti Aminah, A.Md.Keb.',
-    nik: '9999000000000004',
-    nomorStr: '1302521987654321',
-    jenisKelamin: 'perempuan',
-    profesi: 'Bidan',
-    kompetensi: 'Pelayanan kesehatan ibu dan anak',
-    statusSip: 'Menunggu verifikasi',
-    jumlahSip: 1,
-    unitPoli: 'Poli KIA',
-    fasilitas: 'Klinik Taramedika',
-    status: 'aktif',
-    isSynced: false,
-    isTestData: false,
-  },
-  {
-    id: 'sdmk-9',
-    kodeSdmk: 'SDMK-0228',
-    nama: 'Bagus Hidayat, A.Md.AK.',
-    nik: '9999000000000006',
-    nomorStr: '1314511234987654',
-    jenisKelamin: 'laki_laki',
-    profesi: 'Ahli Teknologi Laboratorium Medik',
-    kompetensi: 'Pelayanan laboratorium klinik',
-    statusSip: 'Menunggu verifikasi',
-    jumlahSip: 1,
-    unitPoli: 'Laboratorium',
-    fasilitas: 'Klinik Taramedika',
-    status: 'aktif',
-    isSynced: false,
-    isTestData: false,
-  },
-  {
-    id: 'sdmk-10',
-    kodeSdmk: 'SDMK-0232',
-    nama: 'Dewi Anggraini, S.KM.',
-    nik: '9999000000000010',
-    jenisKelamin: 'perempuan',
-    profesi: 'Staf Rekam Medis',
-    kompetensi: 'Manajemen informasi kesehatan',
-    statusSip: 'Menunggu verifikasi',
-    jumlahSip: 0,
-    unitPoli: 'Poli Umum',
-    fasilitas: 'Klinik Taramedika',
-    status: 'aktif',
-    isSynced: false,
-    isTestData: false,
-  },
-];
 
 function getInitials(fullName: string): string {
   const cleaned = fullName
@@ -236,25 +89,65 @@ function getInitials(fullName: string): string {
   return `${words[0][0]}${words[1][0]}`.toUpperCase();
 }
 
-export default function DaftarSdmkKlinik({
-  initialRoster = DEFAULT_SDMK_ROSTER,
-  onSaveSdmk,
-  onDeleteInactiveSdmk,
-}: {
-  initialRoster?: SdmkRosterItem[];
-  onSaveSdmk?: (item: SdmkRosterItem) => void;
-  onDeleteInactiveSdmk?: (deletedIds: string[]) => void;
-}) {
-  const [roster, setRoster] = useState<SdmkRosterItem[]>(initialRoster);
 
-  // Filter & Pencarian
+const PETA_JK = { 'Laki-laki': 'laki_laki', Perempuan: 'perempuan' } as const;
+
+/** Bentuk API (SdmkListResource) -> bentuk baris roster yang dipakai tampilan. */
+function keRoster(r: SdmkRosterApi): SdmkRosterItem {
+  return {
+    id: String(r.id),
+    kodeSdmk: r.sdmkId,
+    nama: r.namaLengkap,
+    nik: r.nikSamar,
+    nomorIhs: r.nomorIhs ?? undefined,
+    nomorStr: r.nomorStr ?? undefined,
+    jenisKelamin: r.jenisKelamin ? PETA_JK[r.jenisKelamin] : 'belum_diketahui',
+    profesi: r.profesiLabel || '—',
+    kompetensi: r.kompetensiLabel ?? '—',
+    statusSip: r.statusSip ?? 'Menunggu verifikasi',
+    jumlahSip: r.jumlahSip,
+    unitPoli: r.unitPoli ?? '',
+    fasilitas: r.tempatPraktikUtama ?? '',
+    status: r.status === 'Aktif' ? 'aktif' : 'tidak_aktif',
+    statusLabel: r.status,
+    isSynced: r.statusIhs === 'terhubung',
+    isTestData: r.isTestData,
+    identitasLengkap: r.identitasLengkap,
+  };
+}
+
+const STATS_KOSONG: SdmkStats = {
+  total: 0, lakiLaki: 0, perempuan: 0, belumDiketahui: 0, dataBelumLengkap: 0, dataUji: 0,
+  aktif: 0, tidakAktif: 0, izinSegeraBerakhir: 0, izinKadaluwarsa: 0, belumTersinkron: 0,
+};
+
+/** Nomor halaman yang ditampilkan: maksimal 5 di sekitar halaman aktif. */
+function halamanTampil(aktif: number, total: number): number[] {
+  const mulai = Math.max(1, Math.min(aktif - 2, total - 4));
+  return Array.from({ length: Math.min(5, total) }, (_, i) => mulai + i);
+}
+
+const daftarNama = (list: { nama: string }[]) =>
+  list.slice(0, 3).map((x) => x.nama).join(', ') + (list.length > 3 ? `, dan ${list.length - 3} lainnya` : '');
+
+export default function DaftarSdmkKlinik({
+  createOpen,
+  onCreateOpenChange,
+  onIzinChange,
+}: {
+  /** Modal Tambah SDMK dikendalikan halaman (tombol "Tambah SDMK" di header). */
+  createOpen?: boolean;
+  onCreateOpenChange?: (open: boolean) => void;
+  /** Dipanggil setelah daftar dimuat: apakah akun boleh menambah/mengubah SDMK. */
+  onIzinChange?: (bisaKelola: boolean) => void;
+}) {
+  // Filter & Pencarian (diproses di server)
   const [searchQuery, setSearchQuery] = useState('');
+  const cari = useDebouncedValue(searchQuery.trim(), 350);
   const [profesiFilter, setProfesiFilter] = useState('ALL');
   const [kompetensiFilter, setKompetensiFilter] = useState('ALL');
   const [unitFilter, setUnitFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | SdmkStatusKey>(
-    'ALL',
-  );
+  const [statusFilter, setStatusFilter] = useState<'ALL' | StatusSdmk>('ALL');
   const [sipFilter, setSipFilter] = useState<'ALL' | SipVerificationStatusKey>(
     'ALL',
   );
@@ -266,124 +159,92 @@ export default function DaftarSdmkKlinik({
 
   // Dropdown Aksi Lainnya & Feedback Banner
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
-  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{ pesan: string; galat: boolean } | null>(null);
+  const [konfirmasi, setKonfirmasi] = useState<Konfirmasi | null>(null);
+  const [proses, setProses] = useState(false);
 
   // Modal Detail, Edit, dan Tambah SDMK
   const [viewingSdmk, setViewingSdmk] = useState<SdmkRosterItem | null>(null);
-  const [editingSdmk, setEditingSdmk] = useState<SdmkRosterItem | null>(null);
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [nikLengkap, setNikLengkap] = useState<{ id: string; nik: string } | null>(null);
+  // Tambah/lengkapi SDMK memakai wizard 7 tahap (state di sdmkSlice).
+  const dispatch = useAppDispatch();
+  const bukaWizardTambah = () => dispatch(openWizardCreate());
+  const bukaWizardUbah = (id: string) => dispatch(openWizardEdit(Number(id)));
+  useEffect(() => {
+    if (!createOpen) return;
+    dispatch(openWizardCreate());
+    onCreateOpenChange?.(false);
+  }, [createOpen, dispatch, onCreateOpenChange]);
 
-  // State Form Tambah SDMK Baru
-  const [newNama, setNewNama] = useState('');
-  const [newNik, setNewNik] = useState('');
-  const [newGender, setNewGender] = useState<SdmkGenderKey>('laki_laki');
-  const [newProfesi, setNewProfesi] = useState('Dokter Umum');
-  const [newKompetensi, setNewKompetensi] = useState('Pelayanan medis umum');
-  const [newUnitPoli, setNewUnitPoli] = useState('Poli Umum');
-  const [newNomorStr, setNewNomorStr] = useState('');
 
-  // Ringkasan KPI Dinamis
-  const kpiStats = useMemo(() => {
-    const total = roster.length;
-    const lakiLaki = roster.filter(
-      (r) => r.jenisKelamin === 'laki_laki',
-    ).length;
-    const perempuan = roster.filter(
-      (r) => r.jenisKelamin === 'perempuan',
-    ).length;
-    const belumDiketahui = roster.filter(
-      (r) => r.jenisKelamin === 'belum_diketahui',
-    ).length;
+  // ── Data dari server ──
+  const [versi, setVersi] = useState(0);
+  const muatUlang = () => setVersi((v) => v + 1);
+  const filter = useMemo<FilterRoster>(
+    () => ({
+      search: cari,
+      profesi: profesiFilter === 'ALL' ? '' : profesiFilter,
+      kompetensi: kompetensiFilter === 'ALL' ? '' : kompetensiFilter,
+      poliId: unitFilter === 'ALL' ? '' : unitFilter,
+      status: statusFilter === 'ALL' ? '' : statusFilter,
+      statusSip: sipFilter === 'ALL' ? '' : sipFilter,
+      page: currentPage,
+      perPage: pageSize,
+    }),
+    [cari, profesiFilter, kompetensiFilter, unitFilter, statusFilter, sipFilter, currentPage, pageSize],
+  );
+  const kunci = `${JSON.stringify(filter)}#${versi}`;
+  const [hasil, setHasil] = useState<{ kunci: string; galat?: string } | null>(null);
+  const [data, setData] = useState<RosterSdmkResponse | null>(null);
+  const [stats, setStats] = useState<SdmkStats | null>(null);
 
-    const aktif = roster.filter((r) => r.status === 'aktif').length;
-    const tidakAktif = roster.filter((r) => r.status === 'tidak_aktif').length;
-    const segeraBerakhir = roster.filter(
-      (r) => r.statusSip === 'Segera berakhir',
-    ).length;
-    const kedaluwarsa = roster.filter(
-      (r) => r.statusSip === 'Kedaluwarsa',
-    ).length;
-    const belumTersinkron = roster.filter((r) => !r.isSynced).length;
-
-    return {
-      total,
-      lakiLaki,
-      perempuan,
-      belumDiketahui,
-      aktif,
-      tidakAktif,
-      segeraBerakhir,
-      kedaluwarsa,
-      belumTersinkron,
+  useEffect(() => {
+    let batal = false;
+    fetchRosterSdmk(filter)
+      .then((d) => {
+        if (batal) return;
+        setData(d);
+        setHasil({ kunci });
+        onIzinChange?.(d.bisaKelola);
+        // Halaman kosong setelah hapus/filter: mundur ke halaman terakhir yang berisi.
+        if (d.meta.total > 0 && d.meta.currentPage > d.meta.lastPage) setCurrentPage(d.meta.lastPage);
+      })
+      .catch((e) => !batal && setHasil({ kunci, galat: pesanError(e, 'Gagal memuat data SDMK.') }));
+    return () => {
+      batal = true;
     };
-  }, [roster]);
+    // onIzinChange sengaja tidak jadi dependensi (callback dari halaman).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filter, kunci]);
 
-  // Opsi unik untuk dropdown filter
-  const uniqueProfesiOptions = useMemo(
-    () => Array.from(new Set(roster.map((r) => r.profesi))),
-    [roster],
-  );
-  const uniqueKompetensiOptions = useMemo(
-    () => Array.from(new Set(roster.map((r) => r.kompetensi))),
-    [roster],
-  );
-  const uniqueUnitOptions = useMemo(
-    () => Array.from(new Set(roster.map((r) => r.unitPoli))),
-    [roster],
-  );
+  useEffect(() => {
+    let batal = false;
+    fetchStatsSdmk()
+      .then((s) => !batal && setStats(s))
+      .catch(() => undefined); // angka ringkasan bersifat pelengkap
+    return () => {
+      batal = true;
+    };
+  }, [versi]);
 
-  // Filter data roster
-  const filteredRoster = useMemo(() => {
-    return roster.filter((item) => {
-      if (profesiFilter !== 'ALL' && item.profesi !== profesiFilter) {
-        return false;
-      }
-      if (kompetensiFilter !== 'ALL' && item.kompetensi !== kompetensiFilter) {
-        return false;
-      }
-      if (unitFilter !== 'ALL' && item.unitPoli !== unitFilter) {
-        return false;
-      }
-      if (statusFilter !== 'ALL' && item.status !== statusFilter) {
-        return false;
-      }
-      if (sipFilter !== 'ALL' && item.statusSip !== sipFilter) {
-        return false;
-      }
+  const memuat = hasil?.kunci !== kunci;
+  const galatMuat = !memuat ? hasil?.galat : undefined;
+  const roster = useMemo(() => (data?.data ?? []).map(keRoster), [data]);
+  const opsi = data?.opsi;
+  const bisaKelola = data?.bisaKelola ?? false;
+  const bisaHapusPermanen = data?.bisaHapusPermanen ?? false;
+  const kpiStats = {
+    ...(stats ?? STATS_KOSONG),
+    segeraBerakhir: stats?.izinSegeraBerakhir ?? 0,
+    kedaluwarsa: stats?.izinKadaluwarsa ?? 0,
+  };
 
-      if (searchQuery.trim() !== '') {
-        const q = searchQuery.toLowerCase();
-        const match =
-          item.nama.toLowerCase().includes(q) ||
-          item.kodeSdmk.toLowerCase().includes(q) ||
-          item.nik.toLowerCase().includes(q) ||
-          (item.nomorStr ?? '').toLowerCase().includes(q) ||
-          (item.nomorIhs ?? '').toLowerCase().includes(q);
-        if (!match) return false;
-      }
-
-      return true;
-    });
-  }, [
-    roster,
-    profesiFilter,
-    kompetensiFilter,
-    unitFilter,
-    statusFilter,
-    sipFilter,
-    searchQuery,
-  ]);
-
-  // Pagination
-  const totalFiltered = filteredRoster.length;
-  const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
+  // Pagination (server)
+  const meta = data?.meta ?? { currentPage: 1, lastPage: 1, perPage: pageSize, total: 0 };
+  const paginatedRoster = roster;
+  const totalFiltered = meta.total;
+  const totalPages = Math.max(1, meta.lastPage);
   const safePage = Math.min(currentPage, totalPages);
-
-  const paginatedRoster = useMemo(() => {
-    const startIdx = (safePage - 1) * pageSize;
-    return filteredRoster.slice(startIdx, startIdx + pageSize);
-  }, [filteredRoster, safePage, pageSize]);
-
   const startNumber = totalFiltered === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const endNumber = Math.min(safePage * pageSize, totalFiltered);
 
@@ -391,12 +252,33 @@ export default function DaftarSdmkKlinik({
     paginatedRoster.length > 0 &&
     paginatedRoster.every((item) => selectedIds.includes(item.id));
 
-  const inactiveCount = kpiStats.tidakAktif;
   const hasSelection = selectedIds.length > 0;
+  const bisaTandai = hasSelection && bisaKelola && !proses;
+  // Target hapus permanen: SDMK terpilih, atau SDMK tidak aktif di halaman ini bila tidak ada pilihan.
+  const targetHapus = hasSelection
+    ? selectedIds
+    : paginatedRoster.filter((r) => r.status === 'tidak_aktif').map((r) => r.id);
+  const inactiveCount = bisaHapusPermanen ? targetHapus.length : 0;
+  // Pemeriksaan berkas: SDMK terpilih, atau seluruh baris di halaman ini.
+  const targetBerkas = hasSelection ? selectedIds : paginatedRoster.map((r) => r.id);
 
-  const showTransientNotice = (msg: string) => {
-    setActionFeedback(msg);
-    setTimeout(() => setActionFeedback(null), 3500);
+  const showTransientNotice = (msg: string, galat = false) => {
+    setActionFeedback({ pesan: msg, galat });
+    setTimeout(() => setActionFeedback((f) => (f?.pesan === msg ? null : f)), galat ? 7000 : 4500);
+  };
+  const keIds = (ids: string[]) => ids.map(Number).slice(0, 100);
+
+  /** Jalankan aksi server dengan penanda proses dan pesan galat. */
+  const jalankan = async (aksi: () => Promise<void>, galat: string) => {
+    if (proses) return;
+    setProses(true);
+    try {
+      await aksi();
+    } catch (e) {
+      showTransientNotice(pesanError(e, galat), true);
+    } finally {
+      setProses(false);
+    }
   };
 
   const handleResetFilters = () => {
@@ -425,103 +307,92 @@ export default function DaftarSdmkKlinik({
   };
 
   // Aksi Batch / Utilitas Roster
-  const handleScanTestData = () => {
-    const detectedIds = roster
-      .filter((item) => item.isTestData || item.nik.startsWith('9999'))
-      .map((item) => item.id);
-
-    setSelectedIds(detectedIds);
-    showTransientNotice(
-      detectedIds.length > 0
-        ? `Pemindaian selesai: ${detectedIds.length} kandidat data uji dipilih.`
-        : 'Pemindaian selesai: tidak ditemukan pola data uji.',
-    );
-  };
+  const handleScanTestData = () =>
+    jalankan(async () => {
+      const kandidat = await fetchKandidatDataUji();
+      setSelectedIds(kandidat.map((k) => String(k.id)));
+      showTransientNotice(
+        kandidat.length > 0
+          ? `Pemindaian selesai: ${kandidat.length} kandidat data uji dipilih (NIK diawali 9999 atau nama memuat kata uji). Periksa lalu klik Tandai Data Uji.`
+          : 'Pemindaian selesai: tidak ditemukan pola data uji.',
+      );
+    }, 'Gagal memindai data uji.');
 
   const handleMarkTestData = (mark: boolean) => {
     if (!hasSelection) return;
-    setRoster((prev) =>
-      prev.map((item) =>
-        selectedIds.includes(item.id) ? { ...item, isTestData: mark } : item,
-      ),
-    );
-    showTransientNotice(
-      mark
-        ? `${selectedIds.length} SDMK ditandai sebagai data uji.`
-        : `Penanda data uji dihapus dari ${selectedIds.length} SDMK.`,
-    );
+    void jalankan(async () => {
+      const n = await tandaiDataUji(keIds(selectedIds), mark);
+      setSelectedIds([]);
+      muatUlang();
+      showTransientNotice(
+        mark ? `${n} SDMK ditandai sebagai data uji.` : `Penanda data uji dihapus dari ${n} SDMK.`,
+      );
+    }, 'Gagal mengubah penanda data uji.');
   };
 
   const handleDeleteInactivePermanent = () => {
     if (inactiveCount === 0) return;
-    const inactiveIds = roster
-      .filter((r) => r.status === 'tidak_aktif')
-      .map((r) => r.id);
-
-    setRoster((prev) => prev.filter((r) => r.status !== 'tidak_aktif'));
-    setSelectedIds((prev) => prev.filter((id) => !inactiveIds.includes(id)));
-    onDeleteInactiveSdmk?.(inactiveIds);
-    showTransientNotice(
-      `${inactiveIds.length} SDMK tidak aktif berhasil dihapus permanen.`,
-    );
+    const ids = keIds(targetHapus);
+    setKonfirmasi({
+      judul: 'Hapus permanen SDMK tidak aktif?',
+      isi: (
+        <>
+          <p>
+            {ids.length} SDMK {hasSelection ? 'terpilih' : 'tidak aktif di halaman ini'} akan diperiksa. Yang
+            dihapus hanya SDMK berstatus <strong>Tidak Aktif</strong> yang tidak terhubung Master Dokter dan tidak
+            punya riwayat penempatan unit, beserta foto dan dokumennya.
+          </p>
+          <p>SDMK lain dilewati dan dilaporkan. Tindakan ini tidak bisa dibatalkan dan dicatat di audit log.</p>
+        </>
+      ),
+      label: 'Hapus permanen',
+      bahaya: true,
+      jalankan: async () => {
+        const h = await hapusSdmkTidakAktif(ids);
+        setSelectedIds([]);
+        muatUlang();
+        showTransientNotice(
+          `${h.dihapus} SDMK dihapus permanen.` +
+            (h.dilewati.length
+              ? ` ${h.dilewati.length} dilewati: ${h.dilewati.slice(0, 2).map((d) => `${d.nama} (${d.alasan.toLowerCase()})`).join('; ')}${h.dilewati.length > 2 ? '; …' : ''}.`
+              : ''),
+          h.dihapus === 0,
+        );
+      },
+    });
   };
 
   const handleRetryPendingFiles = () => {
-    showTransientNotice(
-      'Pemeriksaan berkas tertunda selesai: tidak ada unggahan dokumen yang gagal.',
-    );
+    if (targetBerkas.length === 0) return;
+    void jalankan(async () => {
+      const h = await periksaBerkasSdmk(keIds(targetBerkas));
+      showTransientNotice(
+        h.hilang.length === 0
+          ? `Pemeriksaan berkas selesai: ${h.diperiksa} SDMK diperiksa, semua berkas tersedia.`
+          : `${h.hilang.length} SDMK punya berkas yang hilang dari penyimpanan: ${daftarNama(h.hilang)}. Unggah ulang dokumennya.`,
+        h.hilang.length > 0,
+      );
+    }, 'Gagal memeriksa berkas.');
   };
 
   const handleExportCsv = () => {
-    const header =
-      'kode_sdmk,nama,nik,profesi,kompetensi,status_sip,jumlah_sip,unit_poli,status';
-    const rows = filteredRoster.map(
-      (r) =>
-        `${r.kodeSdmk},"${r.nama.replace(/"/g, '""')}",${r.nik},"${r.profesi}","${r.kompetensi}","${r.statusSip}",${r.jumlahSip},"${r.unitPoli}",${r.status}`,
-    );
-    const blob = new Blob([[header, ...rows].join('\n')], {
-      type: 'text/csv;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'roster-sdmk-klinik.csv';
-    link.click();
-    URL.revokeObjectURL(url);
     setIsMoreMenuOpen(false);
+    void jalankan(async () => {
+      const blob = await eksporRosterSdmk(filter);
+      unduhBlob(`roster-sdmk-${new Date().toISOString().slice(0, 10)}.csv`, blob);
+      showTransientNotice('Roster SDMK diekspor (berisi NIK; simpan berkasnya dengan aman).');
+    }, 'Gagal mengekspor roster.');
   };
 
-  const handleCreateSdmkSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newNama.trim() || !newNik.trim()) return;
-
-    const nextNumber = String(223 + roster.length).padStart(4, '0');
-    const created: SdmkRosterItem = {
-      id: `sdmk-${Date.now()}`,
-      kodeSdmk: `SDMK-${nextNumber}`,
-      nama: newNama.trim(),
-      nik: newNik.trim(),
-      nomorStr: newNomorStr.trim() || undefined,
-      jenisKelamin: newGender,
-      profesi: newProfesi.trim() || 'Dokter Umum',
-      kompetensi: newKompetensi.trim() || 'Pelayanan medis umum',
-      statusSip: newNomorStr.trim() ? 'Valid' : 'Menunggu verifikasi',
-      jumlahSip: newNomorStr.trim() ? 1 : 0,
-      unitPoli: newUnitPoli.trim() || 'Poli Umum',
-      fasilitas: 'Klinik Taramedika',
-      status: 'aktif',
-      isSynced: false,
-      isTestData: false,
-    };
-
-    setRoster((prev) => [created, ...prev]);
-    onSaveSdmk?.(created);
-    setIsCreateModalOpen(false);
-    setNewNama('');
-    setNewNik('');
-    setNewNomorStr('');
-    showTransientNotice(`SDMK baru (${created.nama}) berhasil ditambahkan.`);
+  const handleViewSdmk = (item: SdmkRosterItem) => {
+    setViewingSdmk(item);
+    setNikLengkap(null);
+    if (!bisaKelola) return;
+    fetchNikSdmk(Number(item.id))
+      .then((nik) => setNikLengkap({ id: item.id, nik }))
+      .catch(() => undefined); // tetap tampilkan NIK tersamar
   };
+
 
   return (
     <div className="w-full h-full font-sans text-slate-700 space-y-4">
@@ -752,11 +623,12 @@ export default function DaftarSdmkKlinik({
                 <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-white border border-slate-200 shadow-lg py-1.5 z-30 text-xs">
                   <button
                     type="button"
+                    disabled={!bisaKelola}
                     onClick={() => {
                       setIsMoreMenuOpen(false);
-                      setIsCreateModalOpen(true);
+                      bukaWizardTambah();
                     }}
-                    className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2 font-semibold text-[#0f3d56] cursor-pointer"
+                    className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2 font-semibold text-[#0f3d56] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Plus className="w-3.5 h-3.5 text-[#008ba6]" />
                     <span>Tambah SDMK Baru</span>
@@ -765,7 +637,8 @@ export default function DaftarSdmkKlinik({
                   <button
                     type="button"
                     onClick={handleExportCsv}
-                    className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2 font-semibold text-slate-700 cursor-pointer"
+                    disabled={!bisaKelola || proses}
+                    className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2 font-semibold text-slate-700 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5 text-slate-500" />
                     <span>Ekspor Roster CSV</span>
@@ -823,9 +696,9 @@ export default function DaftarSdmkKlinik({
                 className="w-full appearance-none bg-white border border-slate-200 rounded-lg pl-3 pr-8 py-2 text-xs font-bold text-[#0f3d56] focus:outline-none focus:border-[#009bb8] cursor-pointer"
               >
                 <option value="ALL">Semua Profesi</option>
-                {uniqueProfesiOptions.map((prof) => (
-                  <option key={prof} value={prof}>
-                    {prof}
+                {(opsi?.profesi ?? []).map((prof) => (
+                  <option key={prof.value} value={prof.value}>
+                    {prof.label}
                   </option>
                 ))}
               </select>
@@ -852,9 +725,9 @@ export default function DaftarSdmkKlinik({
                 className="w-full appearance-none bg-white border border-slate-200 rounded-lg pl-3 pr-8 py-2 text-xs font-bold text-[#0f3d56] focus:outline-none focus:border-[#009bb8] cursor-pointer"
               >
                 <option value="ALL">Semua Kompetensi</option>
-                {uniqueKompetensiOptions.map((komp) => (
-                  <option key={komp} value={komp}>
-                    {komp}
+                {(opsi?.kompetensi ?? []).map((komp) => (
+                  <option key={komp.value} value={komp.value}>
+                    {komp.label}
                   </option>
                 ))}
               </select>
@@ -881,9 +754,9 @@ export default function DaftarSdmkKlinik({
                 className="w-full appearance-none bg-white border border-slate-200 rounded-lg pl-3 pr-8 py-2 text-xs font-bold text-[#0f3d56] focus:outline-none focus:border-[#009bb8] cursor-pointer"
               >
                 <option value="ALL">Semua Unit</option>
-                {uniqueUnitOptions.map((unit) => (
-                  <option key={unit} value={unit}>
-                    {unit}
+                {(opsi?.unit ?? []).map((unit) => (
+                  <option key={unit.value} value={unit.value}>
+                    {unit.label}
                   </option>
                 ))}
               </select>
@@ -904,14 +777,17 @@ export default function DaftarSdmkKlinik({
                 id="filter-sdmk-status"
                 value={statusFilter}
                 onChange={(e) => {
-                  setStatusFilter(e.target.value as 'ALL' | SdmkStatusKey);
+                  setStatusFilter(e.target.value as 'ALL' | StatusSdmk);
                   setCurrentPage(1);
                 }}
                 className="w-full appearance-none bg-white border border-slate-200 rounded-lg pl-3 pr-8 py-2 text-xs font-bold text-[#0f3d56] focus:outline-none focus:border-[#009bb8] cursor-pointer"
               >
                 <option value="ALL">Semua Status</option>
-                <option value="aktif">Aktif</option>
-                <option value="tidak_aktif">Tidak Aktif</option>
+                {(opsi?.status ?? []).map((st) => (
+                  <option key={st.value} value={st.value}>
+                    {st.label}
+                  </option>
+                ))}
               </select>
               <ChevronDown className="w-3.5 h-3.5 text-slate-500 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>
@@ -957,8 +833,15 @@ export default function DaftarSdmkKlinik({
             </div>
 
             {actionFeedback && (
-              <span className="text-[11px] font-semibold text-[#008ba6] bg-[#f0f9fb] border border-cyan-200/80 px-2.5 py-0.5 rounded-full">
-                {actionFeedback}
+              <span
+                role={actionFeedback.galat ? 'alert' : 'status'}
+                className={
+                  actionFeedback.galat
+                    ? 'text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200/80 px-2.5 py-0.5 rounded-full'
+                    : 'text-[11px] font-semibold text-[#008ba6] bg-[#f0f9fb] border border-cyan-200/80 px-2.5 py-0.5 rounded-full'
+                }
+              >
+                {actionFeedback.pesan}
               </span>
             )}
           </div>
@@ -967,7 +850,8 @@ export default function DaftarSdmkKlinik({
             <button
               type="button"
               onClick={handleDeleteInactivePermanent}
-              disabled={inactiveCount === 0}
+              disabled={inactiveCount === 0 || proses}
+              title={bisaHapusPermanen ? undefined : 'Hanya Superadmin yang dapat menghapus permanen SDMK.'}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border font-bold transition-colors ${
                 inactiveCount > 0
                   ? 'border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-600 cursor-pointer'
@@ -981,7 +865,8 @@ export default function DaftarSdmkKlinik({
             <button
               type="button"
               onClick={handleScanTestData}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#0f3d56] transition-colors cursor-pointer"
+              disabled={!bisaKelola || proses}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#0f3d56] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ScanSearch className="w-3.5 h-3.5 text-slate-600" />
               <span>Pindai Data Uji</span>
@@ -990,9 +875,9 @@ export default function DaftarSdmkKlinik({
             <button
               type="button"
               onClick={() => handleMarkTestData(true)}
-              disabled={!hasSelection}
+              disabled={!bisaTandai}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border font-bold transition-colors ${
-                hasSelection
+                bisaTandai
                   ? 'border-slate-200 bg-white hover:bg-slate-50 text-[#0f3d56] cursor-pointer'
                   : 'border-slate-100 bg-slate-50/40 text-slate-300 cursor-not-allowed'
               }`}
@@ -1004,9 +889,9 @@ export default function DaftarSdmkKlinik({
             <button
               type="button"
               onClick={() => handleMarkTestData(false)}
-              disabled={!hasSelection}
+              disabled={!bisaTandai}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border font-bold transition-colors ${
-                hasSelection
+                bisaTandai
                   ? 'border-slate-200 bg-white hover:bg-slate-50 text-[#0f3d56] cursor-pointer'
                   : 'border-slate-100 bg-slate-50/40 text-slate-300 cursor-not-allowed'
               }`}
@@ -1018,7 +903,8 @@ export default function DaftarSdmkKlinik({
             <button
               type="button"
               onClick={handleRetryPendingFiles}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#0f3d56] transition-colors cursor-pointer"
+              disabled={!bisaKelola || proses || targetBerkas.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#0f3d56] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ScanSearch className="w-3.5 h-3.5 text-slate-600" />
               <span>Coba Ulang File Tertunda</span>
@@ -1063,8 +949,26 @@ export default function DaftarSdmkKlinik({
               </tr>
             </thead>
 
-            <tbody className="divide-y divide-slate-200/70 text-xs">
-              {paginatedRoster.length === 0 ? (
+            <tbody
+              aria-busy={memuat}
+              className={`divide-y divide-slate-200/70 text-xs${kelasMemuatUlang(memuat && data !== null)}`}
+            >
+              {galatMuat ? (
+                <tr>
+                  <td colSpan={7} className="py-12 px-5 text-center text-rose-600">
+                    {galatMuat}{' '}
+                    <button type="button" onClick={muatUlang} className="font-bold underline cursor-pointer">
+                      Coba lagi
+                    </button>
+                  </td>
+                </tr>
+              ) : data === null ? (
+                <tr>
+                  <td colSpan={7} className="py-12 px-5 text-center text-slate-400">
+                    Memuat data SDMK…
+                  </td>
+                </tr>
+              ) : paginatedRoster.length === 0 ? (
                 <tr>
                   <td
                     colSpan={7}
@@ -1111,6 +1015,14 @@ export default function DaftarSdmkKlinik({
                               {item.isTestData && (
                                 <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-700">
                                   Data Uji
+                                </span>
+                              )}
+                              {item.identitasLengkap === false && (
+                                <span
+                                  title="Identitas (tanggal lahir, alamat, kontak) belum diisi; belum bisa sinkron SATUSEHAT."
+                                  className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[10px] font-bold text-sky-700"
+                                >
+                                  Belum lengkap
                                 </span>
                               )}
                             </div>
@@ -1162,11 +1074,11 @@ export default function DaftarSdmkKlinik({
 
                       {/* Unit / Poli */}
                       <td className="px-4 py-4 align-middle whitespace-nowrap">
-                        <p className="font-bold text-[#0f3d56]">
-                          {item.unitPoli}
+                        <p className={item.unitPoli ? 'font-bold text-[#0f3d56]' : 'font-semibold text-slate-400'}>
+                          {item.unitPoli || 'Belum ditempatkan'}
                         </p>
                         <p className="text-[11px] text-slate-400 mt-0.5">
-                          {item.fasilitas}
+                          {item.fasilitas || '—'}
                         </p>
                       </td>
 
@@ -1180,7 +1092,7 @@ export default function DaftarSdmkKlinik({
                         ) : (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-500">
                             <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-                            <span>Tidak Aktif</span>
+                            <span>{item.statusLabel ?? 'Tidak Aktif'}</span>
                           </span>
                         )}
                       </td>
@@ -1190,21 +1102,23 @@ export default function DaftarSdmkKlinik({
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => setViewingSdmk(item)}
+                            onClick={() => handleViewSdmk(item)}
                             aria-label={`Lihat detail ${item.nama}`}
                             className="p-1.5 rounded-lg text-slate-500 hover:text-[#008ba6] hover:bg-slate-100 transition-colors cursor-pointer"
                           >
                             <Eye className="w-4 h-4" />
                           </button>
 
+                          {bisaKelola && (
                           <button
                             type="button"
-                            onClick={() => setEditingSdmk(item)}
+                            onClick={() => bukaWizardUbah(item.id)}
                             aria-label={`Edit ${item.nama}`}
                             className="p-1.5 rounded-lg text-slate-500 hover:text-[#008ba6] hover:bg-slate-100 transition-colors cursor-pointer"
                           >
                             <Pencil className="w-4 h-4" />
                           </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1244,6 +1158,7 @@ export default function DaftarSdmkKlinik({
                   <option value={5}>5</option>
                   <option value={10}>10</option>
                   <option value={25}>25</option>
+                  <option value={50}>50</option>
                 </select>
                 <ChevronDown className="w-3.5 h-3.5 text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
@@ -1271,7 +1186,7 @@ export default function DaftarSdmkKlinik({
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
 
-            {Array.from({ length: totalPages }, (_, idx) => idx + 1).map(
+            {halamanTampil(safePage, totalPages).map(
               (page) => {
                 const isCurrent = page === safePage;
                 return (
@@ -1336,7 +1251,8 @@ export default function DaftarSdmkKlinik({
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#008ba6]">
-                  {viewingSdmk.kodeSdmk} · {viewingSdmk.fasilitas}
+                  {viewingSdmk.kodeSdmk}
+                  {viewingSdmk.fasilitas ? ` · ${viewingSdmk.fasilitas}` : ''}
                 </p>
                 <h2 className="text-base font-extrabold text-[#0f3d56]">
                   Detail Profil SDMK
@@ -1345,6 +1261,7 @@ export default function DaftarSdmkKlinik({
               <button
                 type="button"
                 onClick={() => setViewingSdmk(null)}
+                aria-label="Tutup"
                 className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1370,13 +1287,13 @@ export default function DaftarSdmkKlinik({
                 <div>
                   <p className="text-[11px] text-slate-400">NIK</p>
                   <p className="font-mono font-bold text-[#0f3d56] mt-0.5">
-                    {viewingSdmk.nik}
+                    {nikLengkap?.id === viewingSdmk.id ? nikLengkap.nik : viewingSdmk.nik}
                   </p>
                 </div>
                 <div>
                   <p className="text-[11px] text-slate-400">Unit Penempatan</p>
                   <p className="font-bold text-[#0f3d56] mt-0.5">
-                    {viewingSdmk.unitPoli}
+                    {viewingSdmk.unitPoli || 'Belum ditempatkan'}
                   </p>
                 </div>
                 <div>
@@ -1393,18 +1310,27 @@ export default function DaftarSdmkKlinik({
                 </div>
               </div>
 
+              {viewingSdmk.identitasLengkap === false && (
+                <p className="p-3 rounded-xl bg-sky-50 border border-sky-200/80 text-sky-800">
+                  Data belum lengkap: tanggal lahir, alamat, nomor HP, dan kontak darurat belum diisi. SDMK ini
+                  belum bisa disinkronkan ke SATUSEHAT.
+                </p>
+              )}
+
               <div className="pt-2 flex justify-end gap-2">
+                {bisaKelola && (
                 <button
                   type="button"
                   onClick={() => {
                     const target = viewingSdmk;
                     setViewingSdmk(null);
-                    setEditingSdmk(target);
+                    bukaWizardUbah(target.id);
                   }}
                   className="px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-[#0f3d56] cursor-pointer"
                 >
-                  Edit Data
+                  {viewingSdmk.identitasLengkap === false ? 'Lengkapi Data' : 'Edit Data'}
                 </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setViewingSdmk(null)}
@@ -1418,311 +1344,14 @@ export default function DaftarSdmkKlinik({
         </div>
       )}
 
-      {/* =====================================================================
-          5. MODAL EDIT SDMK
-         ===================================================================== */}
-      {editingSdmk && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#008ba6]">
-                  {editingSdmk.kodeSdmk}
-                </p>
-                <h2 className="text-base font-extrabold text-[#0f3d56]">
-                  Edit Data SDMK
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingSdmk(null)}
-                className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <WizardSdmk onTutup={muatUlang} />
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setRoster((prev) =>
-                  prev.map((item) =>
-                    item.id === editingSdmk.id ? editingSdmk : item,
-                  ),
-                );
-                onSaveSdmk?.(editingSdmk);
-                setEditingSdmk(null);
-                showTransientNotice(
-                  `Perubahan data ${editingSdmk.nama} disimpan.`,
-                );
-              }}
-              className="p-5 space-y-3.5 text-xs"
-            >
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Nama Lengkap &amp; Gelar
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingSdmk.nama}
-                  onChange={(e) =>
-                    setEditingSdmk({ ...editingSdmk, nama: e.target.value })
-                  }
-                  className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Profesi
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={editingSdmk.profesi}
-                    onChange={(e) =>
-                      setEditingSdmk({
-                        ...editingSdmk,
-                        profesi: e.target.value,
-                      })
-                    }
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Unit / Poli
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={editingSdmk.unitPoli}
-                    onChange={(e) =>
-                      setEditingSdmk({
-                        ...editingSdmk,
-                        unitPoli: e.target.value,
-                      })
-                    }
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Status STR / SIP
-                  </label>
-                  <select
-                    value={editingSdmk.statusSip}
-                    onChange={(e) =>
-                      setEditingSdmk({
-                        ...editingSdmk,
-                        statusSip: e.target.value as SipVerificationStatusKey,
-                      })
-                    }
-                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  >
-                    <option value="Valid">Valid</option>
-                    <option value="Menunggu verifikasi">
-                      Menunggu verifikasi
-                    </option>
-                    <option value="Segera berakhir">Segera berakhir</option>
-                    <option value="Kedaluwarsa">Kedaluwarsa</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Status Keaktifan
-                  </label>
-                  <select
-                    value={editingSdmk.status}
-                    onChange={(e) =>
-                      setEditingSdmk({
-                        ...editingSdmk,
-                        status: e.target.value as SdmkStatusKey,
-                      })
-                    }
-                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  >
-                    <option value="aktif">Aktif</option>
-                    <option value="tidak_aktif">Tidak Aktif</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingSdmk(null)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-600 cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#009bb8] hover:bg-[#00859e] text-white font-semibold cursor-pointer"
-                >
-                  Simpan Perubahan
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* =====================================================================
-          6. MODAL TAMBAH SDMK BARU
-         ===================================================================== */}
-      {isCreateModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#008ba6]">
-                  ROSTER KLINIK
-                </p>
-                <h2 className="text-base font-extrabold text-[#0f3d56]">
-                  Tambah SDMK Baru
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsCreateModalOpen(false)}
-                className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={handleCreateSdmkSubmit}
-              className="p-5 space-y-3.5 text-xs"
-            >
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Nama Lengkap &amp; Gelar
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newNama}
-                  onChange={(e) => setNewNama(e.target.value)}
-                  placeholder="Contoh: dr. Ahmad Fauzi"
-                  className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    NIK (16 Digit)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={newNik}
-                    onChange={(e) => setNewNik(e.target.value)}
-                    placeholder="327401..."
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs font-mono text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Jenis Kelamin
-                  </label>
-                  <select
-                    value={newGender}
-                    onChange={(e) =>
-                      setNewGender(e.target.value as SdmkGenderKey)
-                    }
-                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  >
-                    <option value="laki_laki">Laki-laki</option>
-                    <option value="perempuan">Perempuan</option>
-                    <option value="belum_diketahui">Belum diketahui</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Profesi
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={newProfesi}
-                    onChange={(e) => setNewProfesi(e.target.value)}
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Unit / Poli
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={newUnitPoli}
-                    onChange={(e) => setNewUnitPoli(e.target.value)}
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Kompetensi
-                  </label>
-                  <input
-                    type="text"
-                    value={newKompetensi}
-                    onChange={(e) => setNewKompetensi(e.target.value)}
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Nomor STR (Opsional)
-                  </label>
-                  <input
-                    type="text"
-                    value={newNomorStr}
-                    onChange={(e) => setNewNomorStr(e.target.value)}
-                    placeholder="Nomor STR aktif"
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs font-mono text-slate-700 focus:outline-none focus:border-[#009bb8]"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsCreateModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-600 cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#009bb8] hover:bg-[#00859e] text-white font-semibold cursor-pointer"
-                >
-                  Simpan SDMK
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {konfirmasi && (
+        <DialogKonfirmasi
+          k={konfirmasi}
+          onTutup={() => setKonfirmasi(null)}
+          onGalat={(p) => showTransientNotice(p, true)}
+        />
       )}
     </div>
   );

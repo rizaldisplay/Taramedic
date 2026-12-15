@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { History, List, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useAppDispatch } from '@/store/hooks';
 import { fetchHistory, openHistory } from '@/features/data-master/umum/master-sdmk/slices/sdmkSlice';
 

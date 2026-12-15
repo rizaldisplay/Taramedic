@@ -64,6 +64,7 @@ export type {
   TindakanSortFieldKey,
   TindakanStatusKey,
 } from '@/types/domain/tindakan';
+import { isPengelola } from '@/types/role';
 export type TindakanDetailTabKey = 'ringkasan' | 'tarif' | 'riwayat';
 
 type Notice = {
@@ -206,7 +207,7 @@ const selectClass =
 export default function DaftarTindakanDanProsedur() {
   // Tombol ubah hanya untuk admin; backend tetap menegakkan izin.
   const bisaKelola = useAppSelector(
-    (s) => !!s.auth.user?.roles?.includes('admin'),
+    (s) => isPengelola(s.auth.user?.roles),
   );
 
   const [items, setItems] = useState<MasterTindakanItem[]>([]);

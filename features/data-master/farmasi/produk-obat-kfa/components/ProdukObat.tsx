@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -24,8 +24,19 @@ import { Notice, type NoticeState } from "../../components/Notice";
 import { RowActionMenu } from "../../components/RowActionMenu";
 import { kelasMemuatUlang, useDebouncedValue, useRingkasanFarmasi, useServerList } from "../../components/useServerList";
 import {
+  KOLOM_PRODUK,
+  bacaCsv,
+  imporBertahap,
+  ringkasImpor,
+  templateProdukBmhp,
+  templateProdukObat,
+  unduhBlob,
+} from "../../services/csvFarmasi";
+import {
+  eksporProduk,
   fetchOpsi,
   fetchProduk,
+  imporProduk,
   formulariumDariApi,
   formulariumKeApi,
   pesanError,
@@ -194,27 +205,17 @@ const SATUAN_KEMASAN_OPTIONS = [
 ];
 
 const toolbarButtonClass =
-  "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-[#0f3d56] transition-colors cursor-pointer";
+  "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-[#0f3d56] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait";
 
-export default function MasterProdukFarmasi({
-  onTemplateObatClick,
-  onEksporObatClick,
-  onImporObatClick,
-  onTemplateBmhpClick,
-  onEksporBmhpClick,
-  onImporBmhpClick,
-}: {
-  onTemplateObatClick?: () => void;
-  onEksporObatClick?: (items: PharmacyProductItem[]) => void;
-  onImporObatClick?: () => void;
-  onTemplateBmhpClick?: () => void;
-  onEksporBmhpClick?: (items: PharmacyProductItem[]) => void;
-  onImporBmhpClick?: () => void;
-} = {}) {
+export default function MasterProdukFarmasi() {
   const [notice, setNotice] = useState<NoticeState | null>(null);
   const tutupNotice = useCallback(() => setNotice(null), []);
   const [saving, setSaving] = useState(false);
   const [opsi, setOpsi] = useState<OpsiFarmasi | null>(null);
+  // Impor CSV: satu input file, grup tombol (Obat/BMHP) menentukan kelas bawaan baris tanpa kolom kelas.
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [imporKelas, setImporKelas] = useState<"Obat" | "BMHP">("Obat");
+  const [sibukCsv, setSibukCsv] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [classFilter, setClassFilter] = useState<
     "Semua" | ProductCategoryClass
@@ -281,7 +282,6 @@ export default function MasterProdukFarmasi({
     (text) => setNotice({ type: "error", text }),
   );
   const ringkasan = useRingkasanFarmasi(version);
-  const filteredProducts = paginatedProducts;
   const activeCount = ringkasan?.produk.aktif ?? 0;
   const totalCount = meta.totalData;
   const safePage = Math.min(currentPage, Math.max(1, meta.lastPage));
@@ -361,6 +361,70 @@ export default function MasterProdukFarmasi({
     setSelectedKemasan("");
     setIsiPerKemasan("");
     setIsDrawerOpen(true);
+  };
+
+  // ── Template, ekspor & impor CSV ──
+  const handleTemplate = (kelompok: "obat" | "bmhp") => {
+    unduhBlob(
+      kelompok === "obat" ? "template-produk-obat.csv" : "template-produk-bmhp.csv",
+      kelompok === "obat" ? templateProdukObat() : templateProdukBmhp(),
+    );
+  };
+
+  /** Ekspor dibuat server, mengikuti pencarian & filter aktif + grup (Obat / BMHP & Alkes). */
+  const handleEkspor = async (kelompok: "obat" | "bmhp") => {
+    if (sibukCsv) return;
+    setSibukCsv(true);
+    setNotice({ type: "info", text: "Menyiapkan file ekspor…" });
+    try {
+      const blob = await eksporProduk({ q, kelas: kelasApi, status: statusApi, kelompok });
+      unduhBlob(kelompok === "obat" ? "produk-obat.csv" : "produk-bmhp-alkes.csv", blob);
+      setNotice({ type: "success", text: "File ekspor diunduh." });
+    } catch (err) {
+      setNotice({ type: "error", text: pesanError(err, "Gagal mengekspor data.") });
+    } finally {
+      setSibukCsv(false);
+    }
+  };
+
+  const bukaImpor = (kelas: "Obat" | "BMHP") => {
+    if (sibukCsv) return;
+    setImporKelas(kelas);
+    fileInputRef.current?.click();
+  };
+
+  const handleImpor = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || sibukCsv) return;
+
+    const { rows, headerValid } = bacaCsv(await file.text(), KOLOM_PRODUK, ["kode_lokal", "nama_produk", "kode_kfa"]);
+    if (!headerValid || rows.length === 0) {
+      setNotice({
+        type: "error",
+        text: "File tidak dapat dibaca. Gunakan header sesuai template (kode_lokal, kode_kfa, nama_produk, …).",
+      });
+      return;
+    }
+
+    setSibukCsv(true);
+    try {
+      const hasil = await imporBertahap(
+        rows,
+        (batch) => imporProduk(imporKelas, batch),
+        (n, total) => setNotice({ type: "info", text: `Mengimpor ${n} / ${total} baris…` }),
+      );
+      setNotice({
+        type: hasil.gagal.length ? "error" : "success",
+        text: `Impor selesai: ${ringkasImpor(hasil)}.`,
+        detail: hasil.gagal.slice(0, 50).map((g) => `Baris ${g.baris}${g.kode ? ` (${g.kode})` : ""}: ${g.pesan}`),
+      });
+    } catch (err) {
+      setNotice({ type: "error", text: `Impor berhenti: ${pesanError(err)}` });
+    } finally {
+      setSibukCsv(false);
+      reload();
+    }
   };
 
   const handleSaveForm = async (e: React.FormEvent) => {
@@ -496,7 +560,7 @@ export default function MasterProdukFarmasi({
             <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-slate-50/60 p-1">
               <button
                 type="button"
-                onClick={onTemplateObatClick}
+                onClick={() => handleTemplate("obat")}
                 className={toolbarButtonClass}
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-slate-500" />
@@ -504,11 +568,8 @@ export default function MasterProdukFarmasi({
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  onEksporObatClick?.(
-                    filteredProducts.filter((p) => p.kelasFormulir === "Obat"),
-                  )
-                }
+                onClick={() => handleEkspor("obat")}
+                disabled={sibukCsv}
                 className={toolbarButtonClass}
               >
                 <Download className="w-3.5 h-3.5 text-slate-500" />
@@ -516,7 +577,8 @@ export default function MasterProdukFarmasi({
               </button>
               <button
                 type="button"
-                onClick={onImporObatClick}
+                onClick={() => bukaImpor("Obat")}
+                disabled={sibukCsv}
                 className={toolbarButtonClass}
               >
                 <Upload className="w-3.5 h-3.5 text-slate-500" />
@@ -528,7 +590,7 @@ export default function MasterProdukFarmasi({
             <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-slate-50/60 p-1">
               <button
                 type="button"
-                onClick={onTemplateBmhpClick}
+                onClick={() => handleTemplate("bmhp")}
                 className={toolbarButtonClass}
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-slate-500" />
@@ -536,11 +598,8 @@ export default function MasterProdukFarmasi({
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  onEksporBmhpClick?.(
-                    filteredProducts.filter((p) => p.kelasFormulir === "BMHP"),
-                  )
-                }
+                onClick={() => handleEkspor("bmhp")}
+                disabled={sibukCsv}
                 className={toolbarButtonClass}
               >
                 <Download className="w-3.5 h-3.5 text-slate-500" />
@@ -548,13 +607,23 @@ export default function MasterProdukFarmasi({
               </button>
               <button
                 type="button"
-                onClick={onImporBmhpClick}
+                onClick={() => bukaImpor("BMHP")}
+                disabled={sibukCsv}
                 className={toolbarButtonClass}
               >
                 <Upload className="w-3.5 h-3.5 text-slate-500" />
                 <span>Impor</span>
               </button>
             </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              aria-hidden="true"
+              tabIndex={-1}
+              onChange={handleImpor}
+            />
           </div>
         </div>
 

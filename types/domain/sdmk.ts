@@ -42,7 +42,8 @@ export interface SdmkOptions {
   poli: (Opsi & { fasyankes?: string })[];
   ruangan: (Opsi & { poli?: string })[];
   peranUnit: Opsi[];
-  jabatan: Opsi[];
+  /** Master Divisi & Jabatan: hanya jabatan aktif; `divisi` = nama divisi ('' untuk jabatan lama). */
+  jabatan: (Opsi & { divisi?: string })[];
   tipeJadwal: Opsi[];
   durasiLayanan: Opsi[];
   jenisPasien: Opsi[];
@@ -202,11 +203,80 @@ export interface SdmkListItem {
 
 export interface SdmkStats {
   total: number;
+  lakiLaki: number;
+  perempuan: number;
+  belumDiketahui: number;
+  /** SDMK draf (pendaftaran ringkas) yang identitasnya belum lengkap. */
+  dataBelumLengkap: number;
+  dataUji: number;
   aktif: number;
   tidakAktif: number;
   izinSegeraBerakhir: number;
   izinKadaluwarsa: number;
   belumTersinkron: number;
+}
+
+// ── Roster Data SDMK (Manajemen Klinik → SDMK → Data SDMK) ──
+
+/** Status STR/SIP roster, dihitung backend (SdmkRosterService::STATUS_SIP). */
+export type StatusSipRoster = 'Valid' | 'Menunggu verifikasi' | 'Segera berakhir' | 'Kedaluwarsa';
+
+/** Item GET /sdmk (SdmkListResource). NIK hanya tersamar. */
+export interface SdmkRosterApi extends SdmkListItem {
+  nikSamar: string;
+  jenisKelamin: 'Laki-laki' | 'Perempuan' | null;
+  jenisSdmk: string | null;
+  profesiLabel: string;
+  kompetensi: string | null;
+  kompetensiLabel: string | null;
+  statusSip: StatusSipRoster | null;
+  jumlahSip: number;
+  nomorIhs: string | null;
+  unitPoli: string | null;
+  poliId: number | null;
+  isTestData: boolean;
+  identitasLengkap: boolean;
+}
+
+export interface OpsiRoster {
+  value: string;
+  label: string;
+}
+
+export interface OpsiFilterRoster {
+  profesi: OpsiRoster[];
+  kompetensi: OpsiRoster[];
+  unit: OpsiRoster[];
+  status: OpsiRoster[];
+  statusSip: OpsiRoster[];
+}
+
+export interface RosterSdmkResponse {
+  data: SdmkRosterApi[];
+  meta: { currentPage: number; lastPage: number; perPage: number; total: number };
+  opsi: OpsiFilterRoster;
+  bisaKelola: boolean;
+  bisaHapusPermanen: boolean;
+}
+
+export interface SdmkRosterRingkas {
+  id: number;
+  kodeSdmk: string;
+  nama: string;
+}
+
+export interface KandidatDataUji extends SdmkRosterRingkas {
+  alasan: string;
+}
+
+export interface HasilHapusSdmk {
+  dihapus: number;
+  dilewati: (SdmkRosterRingkas & { alasan: string })[];
+}
+
+export interface HasilPeriksaBerkas {
+  diperiksa: number;
+  hilang: (SdmkRosterRingkas & { berkas: string[] })[];
 }
 
 export interface Kompetensi extends KompetensiForm {

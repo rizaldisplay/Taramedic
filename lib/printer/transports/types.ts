@@ -1,5 +1,13 @@
 import type { PairedDevice, PrinterTransportType } from '@/types/printer';
 
+/** Filter/identitas perangkat dari Pengaturan > Printer & Thermal (sudah diurai). */
+export interface TransportOptions {
+  usbVendorId?: number;
+  usbProductId?: number;
+  bleServiceUuid?: string;
+  bleCharacteristicUuid?: string;
+}
+
 /**
  * Kontrak tunggal untuk semua jalur koneksi printer.
  * Hook `useReceiptPrinter` hanya bicara lewat interface ini, jadi menambah
@@ -19,13 +27,13 @@ export interface PrinterTransport {
    * Harus dipanggil dari gesture pengguna (klik/tap).
    * Mengembalikan `null` jika pengguna membatalkan dialog.
    */
-  pair(): Promise<PairedDevice | null>;
+  pair(options?: TransportOptions): Promise<PairedDevice | null>;
 
   /**
    * Menyambung ulang ke printer yang sudah pernah diizinkan, tanpa dialog.
    * Mengembalikan `null` jika perangkat tidak ditemukan atau izin sudah hilang.
    */
-  reconnect(saved: PairedDevice): Promise<PairedDevice | null>;
+  reconnect(saved: PairedDevice, options?: TransportOptions): Promise<PairedDevice | null>;
 
   /** Mengirim byte ESC/POS ke printer. */
   write(data: Uint8Array): Promise<void>;

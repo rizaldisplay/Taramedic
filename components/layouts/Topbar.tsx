@@ -14,6 +14,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { useAppSelector } from '@/store/hooks';
+import { Role, ROLE_LABEL } from '@/types/role';
 
 interface TopbarProps {
   onOpenSidebar: () => void;
@@ -162,12 +163,7 @@ export const Topbar: React.FC<TopbarProps> = ({
   const formatRoles = (roles?: string[]) => {
     if (!roles || roles.length === 0) return 'Superadmin';
     return roles
-      .map((role) =>
-        role
-          .split('_')
-          .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-          .join(' '),
-      )
+      .map((role) => ROLE_LABEL[role as Role] ?? role)
       .join(', ');
   };
 

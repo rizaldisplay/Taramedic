@@ -240,3 +240,10 @@ export interface RingkasanFarmasi {
   produk: { total: number; aktif: number; diarsipkan: number; siapSatuSehat: number };
   produsen: { total: number; aktif: number };
 }
+
+export interface HasilImporFarmasi {
+  dibuat: number;
+  diperbarui: number;
+  tidakBerubah: number;
+  gagal: { baris: number; kode: string; pesan: string }[];
+}

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -20,6 +20,21 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  fetchInformasiKlinik,
+  hapusInformasi,
+  pesanError,
+  simpanProfilKlinik,
+  simpanTeksBerjalan,
+  tambahInformasi,
+  ubahInformasi,
+} from '../services/informasiKlinikApi';
+import type {
+  InformasiLayarApi,
+  KecepatanTeksBerjalanApi,
+  ProfilKlinikApi,
+  SimpanInformasiPayload,
+} from '@/types/domain/informasiKlinik';
 
 export type PublicDisplayTabKey =
   | 'teks_berjalan'
@@ -58,69 +73,33 @@ export interface ClinicIdentityProfile {
   catatanTiketAntrean: string;
 }
 
-const DEFAULT_DISPLAY_ITEMS: PublicDisplayInfoItem[] = [
-  {
-    id: 'info-1',
-    kategori: 'teks_berjalan',
-    judul: 'Test',
-    deskripsi: 'test',
-    urutan: '01',
-    status: 'aktif',
-    diperbaruiOleh: 'info@taramedic.id',
-    tanggalPembaruan: '06 Nov 2026',
-  },
-  {
-    id: 'info-2',
-    kategori: 'teks_berjalan',
-    judul: 'Test 2',
-    deskripsi: 'test 2',
-    urutan: '01',
-    status: 'aktif',
-    diperbaruiOleh: 'info@taramedic.id',
-    tanggalPembaruan: '01 Nov 2026',
-  },
-  {
-    id: 'info-3',
-    kategori: 'jam_operasional',
-    judul: 'Poli Umum · Senin–Jumat',
-    deskripsi: 'Pelayanan rawat jalan reguler',
-    kontakAtauJam: '08:00–17:00 WIB',
-    urutan: '01',
-    status: 'aktif',
-    diperbaruiOleh: 'info@taramedic.id',
-    tanggalPembaruan: '06 Nov 2026',
-  },
-  {
-    id: 'info-4',
-    kategori: 'reservasi_layanan',
-    judul: 'Hubungi Kami',
-    deskripsi: 'Pelayanan Terbaik',
-    kontakAtauJam: '0815 1121 0060',
-    tautanReservasi: 'http://www.taramedic.id',
-    urutan: '01',
-    status: 'aktif',
-    diperbaruiOleh: 'info@taramedic.id',
-    tanggalPembaruan: '06 Nov 2026',
-  },
-];
-
 const DEFAULT_TICKER_SETTINGS: TickerSettings = {
   aktif: true,
   kecepatan: 'Normal',
   jedaMs: 1200,
 };
 
-const DEFAULT_CLINIC_PROFILE: ClinicIdentityProfile = {
+const EMPTY_CLINIC_PROFILE: ClinicIdentityProfile = {
   logoUrl: null,
-  namaKlinik: 'Taramedic Healthcare Indonesia',
-  slogan: 'Sehat Hatinya, Sehat Jiwanya',
-  alamatKlinik:
-    'Jl. Bima Sakti No. 21 Kec. Bima Kelurahan Bima, Kota Cirebon',
-  nomorTelepon: '081511210060',
-  email: 'info@taramedic.id',
-  situsWeb: 'http://www.taramedic.id',
-  catatanTiketAntrean:
-    'Harap simpan tiket ini dan tunggu nomor Anda dipanggil.',
+  namaKlinik: '',
+  slogan: '',
+  alamatKlinik: '',
+  nomorTelepon: '',
+  email: '',
+  situsWeb: '',
+  catatanTiketAntrean: '',
+};
+
+const KECEPATAN_KE_API: Record<TickerSpeedKey, KecepatanTeksBerjalanApi> = {
+  Lambat: 'lambat',
+  Normal: 'normal',
+  Cepat: 'cepat',
+};
+
+const KECEPATAN_DARI_API: Record<KecepatanTeksBerjalanApi, TickerSpeedKey> = {
+  lambat: 'Lambat',
+  normal: 'Normal',
+  cepat: 'Cepat',
 };
 
 const TAB_TITLES: Record<PublicDisplayTabKey, string> = {
@@ -129,12 +108,50 @@ const TAB_TITLES: Record<PublicDisplayTabKey, string> = {
   reservasi_layanan: 'Reservasi layanan',
 };
 
-function getTodayFormattedID(): string {
-  return new Date().toLocaleDateString('id-ID', {
+function formatTanggalID(iso: string | null): string {
+  if (!iso) return '-';
+  return new Date(iso).toLocaleDateString('id-ID', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
   });
+}
+
+/** Item API → bentuk yang dipakai tabel & pratinjau (urutan tampil "01"). */
+function keItemTampil(i: InformasiLayarApi): PublicDisplayInfoItem {
+  return {
+    id: String(i.id),
+    kategori: i.kategori,
+    judul: i.judul,
+    deskripsi: i.deskripsi,
+    kontakAtauJam: i.kontakAtauJam ?? undefined,
+    tautanReservasi: i.tautanReservasi ?? undefined,
+    urutan: String(i.urutan).padStart(2, '0'),
+    status: i.status,
+    diperbaruiOleh: i.diperbaruiOleh,
+    tanggalPembaruan: formatTanggalID(i.diperbaruiAt),
+  };
+}
+
+/** Urutan sama dengan server: kategori, urutan, lalu id. */
+function urutkan(items: PublicDisplayInfoItem[]): PublicDisplayInfoItem[] {
+  return [...items].sort(
+    (a, b) =>
+      Number(a.urutan) - Number(b.urutan) || Number(a.id) - Number(b.id),
+  );
+}
+
+function keProfilTampil(p: ProfilKlinikApi): ClinicIdentityProfile {
+  return {
+    logoUrl: p.logoUrl,
+    namaKlinik: p.namaKlinik,
+    slogan: p.slogan,
+    alamatKlinik: p.alamatKlinik,
+    nomorTelepon: p.nomorTelepon,
+    email: p.email,
+    situsWeb: p.situsWeb,
+    catatanTiketAntrean: p.catatanTiketAntrean,
+  };
 }
 
 function DefaultTaramedicLogoMark() {
@@ -165,31 +182,18 @@ function DefaultTaramedicLogoMark() {
   );
 }
 
-export default function PengaturanLayarDanKlinik({
-  initialItems = DEFAULT_DISPLAY_ITEMS,
-  initialTickerSettings = DEFAULT_TICKER_SETTINGS,
-  initialClinicProfile = DEFAULT_CLINIC_PROFILE,
-  currentEditorEmail = 'info@taramedic.id',
-  onSaveTickerSettings,
-  onSaveDisplayItems,
-  onSaveClinicProfile,
-}: {
-  initialItems?: PublicDisplayInfoItem[];
-  initialTickerSettings?: TickerSettings;
-  initialClinicProfile?: ClinicIdentityProfile;
-  currentEditorEmail?: string;
-  onSaveTickerSettings?: (settings: TickerSettings) => void;
-  onSaveDisplayItems?: (items: PublicDisplayInfoItem[]) => void;
-  onSaveClinicProfile?: (profile: ClinicIdentityProfile) => void;
-}) {
+export default function PengaturanLayarDanKlinik() {
   // State Bagian 1: Informasi untuk Pasien (Layar Antrean Publik)
   const [activeTab, setActiveTab] =
     useState<PublicDisplayTabKey>('teks_berjalan');
-  const [items, setItems] = useState<PublicDisplayInfoItem[]>(initialItems);
+  const [items, setItems] = useState<PublicDisplayInfoItem[]>([]);
   const [tickerSettings, setTickerSettings] = useState<TickerSettings>(
-    initialTickerSettings,
+    DEFAULT_TICKER_SETTINGS,
   );
   const [tickerSavedNotice, setTickerSavedNotice] = useState(false);
+  const [memuat, setMemuat] = useState(true);
+  const [galatInfo, setGalatInfo] = useState<string | null>(null);
+  const [menyimpanTicker, setMenyimpanTicker] = useState(false);
 
   // Filter & Pagination Daftar Informasi
   const [searchQuery, setSearchQuery] = useState('');
@@ -209,14 +213,47 @@ export default function PengaturanLayarDanKlinik({
   const [formKontakAtauJam, setFormKontakAtauJam] = useState('');
   const [formUrutan, setFormUrutan] = useState('01');
   const [formStatus, setFormStatus] = useState<'aktif' | 'nonaktif'>('aktif');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [menyimpanItem, setMenyimpanItem] = useState(false);
 
   // State Bagian 2: Informasi Klinik
   const [clinicProfile, setClinicProfile] = useState<ClinicIdentityProfile>(
-    initialClinicProfile,
+    EMPTY_CLINIC_PROFILE,
   );
   const [logoError, setLogoError] = useState<string | null>(null);
   const [clinicSavedNotice, setClinicSavedNotice] = useState(false);
+  const [clinicError, setClinicError] = useState<string | null>(null);
+  const [menyimpanProfil, setMenyimpanProfil] = useState(false);
+  // Logo baru (belum diunggah) dan permintaan hapus logo; dikirim saat "Simpan perubahan".
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [hapusLogo, setHapusLogo] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const muatData = useCallback(async () => {
+    setMemuat(true);
+    setGalatInfo(null);
+    try {
+      const data = await fetchInformasiKlinik();
+      setItems(urutkan(data.informasi.map(keItemTampil)));
+      setTickerSettings({
+        aktif: data.teksBerjalan.aktif,
+        kecepatan: KECEPATAN_DARI_API[data.teksBerjalan.kecepatan],
+        jedaMs: data.teksBerjalan.jedaMs,
+      });
+      setClinicProfile(keProfilTampil(data.profil));
+      setLogoFile(null);
+      setHapusLogo(false);
+    } catch (e) {
+      setGalatInfo(pesanError(e, 'Gagal memuat informasi klinik.'));
+    } finally {
+      setMemuat(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- muat awal dari API
+    void muatData();
+  }, [muatData]);
 
   // Hitung badge jumlah per tab
   const tabCounts = useMemo(() => {
@@ -284,10 +321,43 @@ export default function PengaturanLayarDanKlinik({
     [items],
   );
 
-  const handleSaveTickerConfig = () => {
-    onSaveTickerSettings?.(tickerSettings);
-    setTickerSavedNotice(true);
-    setTimeout(() => setTickerSavedNotice(false), 2500);
+  // Teks status di pojok kanan atas kartu (memuat / galat / tersimpan).
+  const statusSinkron = memuat
+    ? 'Memuat data…'
+    : galatInfo
+      ? galatInfo
+      : tickerSavedNotice
+        ? 'Pengaturan tersinkron!'
+        : 'Tersinkron setelah disimpan';
+
+  const handleSaveTickerConfig = async () => {
+    setMenyimpanTicker(true);
+    setGalatInfo(null);
+    try {
+      const { data } = await simpanTeksBerjalan({
+        aktif: tickerSettings.aktif,
+        kecepatan: KECEPATAN_KE_API[tickerSettings.kecepatan],
+        jedaMs: tickerSettings.jedaMs,
+      });
+      setTickerSettings({
+        aktif: data.aktif,
+        kecepatan: KECEPATAN_DARI_API[data.kecepatan],
+        jedaMs: data.jedaMs,
+      });
+      setTickerSavedNotice(true);
+      setTimeout(() => setTickerSavedNotice(false), 2500);
+    } catch (e) {
+      setGalatInfo(pesanError(e, 'Gagal menyimpan pengaturan teks berjalan.'));
+    } finally {
+      setMenyimpanTicker(false);
+    }
+  };
+
+  const nextOrderFor = (tab: PublicDisplayTabKey) => {
+    const maks = items
+      .filter((i) => i.kategori === tab)
+      .reduce((m, i) => Math.max(m, Number(i.urutan) || 0), 0);
+    return String(maks + 1).padStart(2, '0');
   };
 
   const openCreateModal = () => {
@@ -295,9 +365,9 @@ export default function PengaturanLayarDanKlinik({
     setFormJudul('');
     setFormDeskripsi('');
     setFormKontakAtauJam('');
-    const nextOrder = String(tabCounts[activeTab] + 1).padStart(2, '0');
-    setFormUrutan(nextOrder);
+    setFormUrutan(nextOrderFor(activeTab));
     setFormStatus('aktif');
+    setFormError(null);
     setIsFormModalOpen(true);
   };
 
@@ -308,98 +378,95 @@ export default function PengaturanLayarDanKlinik({
     setFormKontakAtauJam(item.kontakAtauJam ?? '');
     setFormUrutan(item.urutan);
     setFormStatus(item.status);
+    setFormError(null);
     setIsFormModalOpen(true);
   };
 
-  const handleSaveDisplayItem = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formJudul.trim()) return;
-
-    const todayStr = getTodayFormattedID();
-    let updatedList: PublicDisplayInfoItem[];
-
-    if (editingItem) {
-      updatedList = items.map((item) =>
-        item.id === editingItem.id
-          ? {
-              ...item,
-              judul: formJudul.trim(),
-              deskripsi: formDeskripsi.trim() || '-',
-              kontakAtauJam: formKontakAtauJam.trim() || undefined,
-              urutan: formUrutan.trim() || '01',
-              status: formStatus,
-              diperbaruiOleh: currentEditorEmail,
-              tanggalPembaruan: todayStr,
-            }
-          : item,
-      );
-    } else {
-      const created: PublicDisplayInfoItem = {
-        id: `info-${Date.now()}`,
-        kategori: activeTab,
-        judul: formJudul.trim(),
-        deskripsi: formDeskripsi.trim() || '-',
-        kontakAtauJam: formKontakAtauJam.trim() || undefined,
-        urutan: formUrutan.trim() || '01',
-        status: formStatus,
-        diperbaruiOleh: currentEditorEmail,
-        tanggalPembaruan: todayStr,
-      };
-      updatedList = [...items, created];
-    }
-
-    setItems(updatedList);
-    onSaveDisplayItems?.(updatedList);
-    setIsFormModalOpen(false);
+  /** Ganti/tambahkan satu item hasil server lalu urutkan ulang. */
+  const terapkanItem = (api: InformasiLayarApi) => {
+    const baru = keItemTampil(api);
+    setItems((prev) =>
+      urutkan([...prev.filter((i) => i.id !== baru.id), baru]),
+    );
   };
 
-  const handleAddExampleItem = () => {
-    const todayStr = getTodayFormattedID();
-    const examplesByTab: Record<PublicDisplayTabKey, PublicDisplayInfoItem> = {
+  const handleSaveDisplayItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formJudul.trim() || menyimpanItem) return;
+
+    const payload = {
+      judul: formJudul.trim(),
+      deskripsi: formDeskripsi.trim(),
+      kontakAtauJam:
+        activeTab === 'teks_berjalan' ? null : formKontakAtauJam.trim() || null,
+      tautanReservasi: editingItem?.tautanReservasi ?? null,
+      urutan: formUrutan.trim() || '01',
+      status: formStatus,
+    };
+
+    setMenyimpanItem(true);
+    setFormError(null);
+    try {
+      const { data } = editingItem
+        ? await ubahInformasi(Number(editingItem.id), payload)
+        : await tambahInformasi({ ...payload, kategori: activeTab });
+      terapkanItem(data);
+      setIsFormModalOpen(false);
+    } catch (err) {
+      setFormError(pesanError(err, 'Gagal menyimpan informasi.'));
+    } finally {
+      setMenyimpanItem(false);
+    }
+  };
+
+  const handleAddExampleItem = async () => {
+    const examplesByTab: Record<PublicDisplayTabKey, SimpanInformasiPayload> = {
       teks_berjalan: {
-        id: `info-${Date.now()}`,
         kategori: 'teks_berjalan',
         judul: 'Selamat Datang di Klinik',
         deskripsi:
           'Mohon menyiapkan kartu identitas dan menunggu nomor antrean Anda dipanggil.',
-        urutan: String(tabCounts.teks_berjalan + 1).padStart(2, '0'),
+        urutan: nextOrderFor('teks_berjalan'),
         status: 'aktif',
-        diperbaruiOleh: currentEditorEmail,
-        tanggalPembaruan: todayStr,
       },
       jam_operasional: {
-        id: `info-${Date.now()}`,
         kategori: 'jam_operasional',
         judul: 'Poli Gigi & KIA · Sabtu',
         deskripsi: 'Pelayanan akhir pekan',
         kontakAtauJam: '08:00–14:00 WIB',
-        urutan: String(tabCounts.jam_operasional + 1).padStart(2, '0'),
+        urutan: nextOrderFor('jam_operasional'),
         status: 'aktif',
-        diperbaruiOleh: currentEditorEmail,
-        tanggalPembaruan: todayStr,
       },
       reservasi_layanan: {
-        id: `info-${Date.now()}`,
         kategori: 'reservasi_layanan',
         judul: 'Pendaftaran Online WhatsApp',
         deskripsi: 'Konfirmasi jadwal kunjungan H-1',
         kontakAtauJam: clinicProfile.nomorTelepon || '0815 1121 0060',
-        urutan: String(tabCounts.reservasi_layanan + 1).padStart(2, '0'),
+        urutan: nextOrderFor('reservasi_layanan'),
         status: 'aktif',
-        diperbaruiOleh: currentEditorEmail,
-        tanggalPembaruan: todayStr,
       },
     };
 
-    const updatedList = [...items, examplesByTab[activeTab]];
-    setItems(updatedList);
-    onSaveDisplayItems?.(updatedList);
+    setGalatInfo(null);
+    try {
+      const { data } = await tambahInformasi(examplesByTab[activeTab]);
+      terapkanItem(data);
+    } catch (e) {
+      setGalatInfo(pesanError(e, 'Gagal menambahkan contoh.'));
+    }
   };
 
-  const handleDeleteItem = (id: string) => {
-    const updatedList = items.filter((item) => item.id !== id);
-    setItems(updatedList);
-    onSaveDisplayItems?.(updatedList);
+  const handleDeleteItem = async (item: PublicDisplayInfoItem) => {
+    if (!window.confirm(`Hapus informasi "${item.judul}" dari layar antrean?`)) {
+      return;
+    }
+    setGalatInfo(null);
+    try {
+      await hapusInformasi(Number(item.id));
+      setItems((prev) => prev.filter((i) => i.id !== item.id));
+    } catch (e) {
+      setGalatInfo(pesanError(e, 'Gagal menghapus informasi.'));
+    }
   };
 
   const handleSelectLogoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -418,6 +485,8 @@ export default function PengaturanLayarDanKlinik({
     }
 
     setLogoError(null);
+    setLogoFile(file);
+    setHapusLogo(false);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -427,13 +496,35 @@ export default function PengaturanLayarDanKlinik({
     reader.readAsDataURL(file);
   };
 
-  const handleSaveClinicProfileSubmit = (e: React.FormEvent) => {
+  const handleSaveClinicProfileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!clinicProfile.namaKlinik.trim()) return;
+    if (!clinicProfile.namaKlinik.trim() || menyimpanProfil) return;
 
-    onSaveClinicProfile?.(clinicProfile);
-    setClinicSavedNotice(true);
-    setTimeout(() => setClinicSavedNotice(false), 3000);
+    setMenyimpanProfil(true);
+    setClinicError(null);
+    try {
+      const { data } = await simpanProfilKlinik({
+        namaKlinik: clinicProfile.namaKlinik,
+        slogan: clinicProfile.slogan,
+        alamatKlinik: clinicProfile.alamatKlinik,
+        nomorTelepon: clinicProfile.nomorTelepon,
+        email: clinicProfile.email,
+        situsWeb: clinicProfile.situsWeb,
+        catatanTiketAntrean: clinicProfile.catatanTiketAntrean,
+        logo: logoFile,
+        hapusLogo,
+      });
+      setClinicProfile(keProfilTampil(data));
+      setLogoFile(null);
+      setHapusLogo(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setClinicSavedNotice(true);
+      setTimeout(() => setClinicSavedNotice(false), 3000);
+    } catch (err) {
+      setClinicError(pesanError(err, 'Gagal menyimpan informasi klinik.'));
+    } finally {
+      setMenyimpanProfil(false);
+    }
   };
 
   return (
@@ -461,11 +552,13 @@ export default function PengaturanLayarDanKlinik({
           </div>
 
           <div className="inline-flex items-center gap-2 self-start sm:self-auto px-3 py-1.5 rounded-full bg-slate-50 border border-slate-200/80 text-xs font-medium text-slate-500">
-            <span className="w-2 h-2 rounded-full bg-emerald-500" />
-            <span>
-              {tickerSavedNotice
-                ? 'Pengaturan tersinkron!'
-                : 'Tersinkron setelah disimpan'}
+            <span
+              className={`w-2 h-2 rounded-full ${
+                galatInfo ? 'bg-rose-500' : memuat ? 'bg-amber-400' : 'bg-emerald-500'
+              }`}
+            />
+            <span className={galatInfo ? 'text-rose-600' : undefined} role="status">
+              {statusSinkron}
             </span>
           </div>
         </div>
@@ -560,7 +653,8 @@ export default function PengaturanLayarDanKlinik({
                 <button
                   type="button"
                   onClick={openCreateModal}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#009bb8] hover:bg-[#00859e] active:bg-[#007389] text-white text-xs sm:text-[13px] font-semibold shadow-2xs transition-colors cursor-pointer"
+                  disabled={memuat}
+                  className="disabled:opacity-60 disabled:pointer-events-none inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#009bb8] hover:bg-[#00859e] active:bg-[#007389] text-white text-xs sm:text-[13px] font-semibold shadow-2xs transition-colors cursor-pointer"
                 >
                   <Plus className="w-4 h-4 stroke-[2.2]" />
                   <span>Tambah informasi</span>
@@ -664,7 +758,8 @@ export default function PengaturanLayarDanKlinik({
                   <button
                     type="button"
                     onClick={handleSaveTickerConfig}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition-colors cursor-pointer"
+                    disabled={menyimpanTicker || memuat}
+                    className="disabled:opacity-60 disabled:pointer-events-none inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition-colors cursor-pointer"
                   >
                     <Save className="w-3.5 h-3.5 text-slate-500" />
                     <span>Simpan pengaturan</span>
@@ -723,7 +818,8 @@ export default function PengaturanLayarDanKlinik({
                 <button
                   type="button"
                   onClick={handleAddExampleItem}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition-colors cursor-pointer"
+                  disabled={memuat}
+                  className="disabled:opacity-60 disabled:pointer-events-none inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5 text-slate-500" />
                   <span>Tambahkan contoh</span>
@@ -752,11 +848,11 @@ export default function PengaturanLayarDanKlinik({
                           colSpan={5}
                           className="py-10 text-center text-slate-400"
                         >
-                          Belum ada item informasi pada kategori{' '}
+                          {memuat ? 'Memuat informasi…' : <>Belum ada item informasi pada kategori{' '}
                           <strong className="text-slate-600">
                             {TAB_TITLES[activeTab]}
                           </strong>
-                          .
+                          .</>}
                         </td>
                       </tr>
                     ) : (
@@ -822,7 +918,7 @@ export default function PengaturanLayarDanKlinik({
 
                               <button
                                 type="button"
-                                onClick={() => handleDeleteItem(item.id)}
+                                onClick={() => handleDeleteItem(item)}
                                 aria-label={`Hapus ${item.judul}`}
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                               >
@@ -1081,6 +1177,8 @@ export default function PengaturanLayarDanKlinik({
                     type="button"
                     onClick={() => {
                       setClinicProfile((prev) => ({ ...prev, logoUrl: null }));
+                      setLogoFile(null);
+                      setHapusLogo(true);
                       setLogoError(null);
                       if (fileInputRef.current) {
                         fileInputRef.current.value = '';
@@ -1276,7 +1374,11 @@ export default function PengaturanLayarDanKlinik({
           {/* Footer Simpan Perubahan */}
           <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-slate-400">
-              {clinicSavedNotice ? (
+              {clinicError ? (
+                <span className="font-semibold text-rose-600" role="alert">
+                  {clinicError}
+                </span>
+              ) : clinicSavedNotice ? (
                 <span className="font-semibold text-emerald-700">
                   Perubahan informasi klinik berhasil disimpan.
                 </span>
@@ -1287,10 +1389,11 @@ export default function PengaturanLayarDanKlinik({
 
             <button
               type="submit"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#009bb8] hover:bg-[#00859e] active:bg-[#007389] text-white text-xs sm:text-[13px] font-bold shadow-2xs transition-colors cursor-pointer"
+              disabled={menyimpanProfil || memuat}
+              className="disabled:opacity-60 disabled:pointer-events-none inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#009bb8] hover:bg-[#00859e] active:bg-[#007389] text-white text-xs sm:text-[13px] font-bold shadow-2xs transition-colors cursor-pointer"
             >
               <Save className="w-4 h-4" />
-              <span>Simpan perubahan</span>
+              <span>{menyimpanProfil ? 'Menyimpan…' : 'Simpan perubahan'}</span>
             </button>
           </div>
         </div>
@@ -1413,6 +1516,12 @@ export default function PengaturanLayarDanKlinik({
                 </div>
               </div>
 
+              {formError && (
+                <p className="text-xs font-semibold text-rose-600" role="alert">
+                  {formError}
+                </p>
+              )}
+
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
                 <button
                   type="button"
@@ -1423,9 +1532,10 @@ export default function PengaturanLayarDanKlinik({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#009bb8] hover:bg-[#00859e] text-white text-xs font-semibold cursor-pointer"
+                  disabled={menyimpanItem}
+                  className="disabled:opacity-60 disabled:pointer-events-none px-4 py-2 rounded-lg bg-[#009bb8] hover:bg-[#00859e] text-white text-xs font-semibold cursor-pointer"
                 >
-                  Simpan Informasi
+                  {menyimpanItem ? 'Menyimpan…' : 'Simpan Informasi'}
                 </button>
               </div>
             </form>

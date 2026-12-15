@@ -35,7 +35,14 @@ export interface LokasiItem {
 export interface LokasiListResponse {
   data: LokasiItem[];
   meta: { currentPage: number; lastPage: number; perPage: number; total: number };
-  ringkasan: { aktif: number; total: number };
+  ringkasan: RingkasanLokasi;
+}
+
+export interface RingkasanLokasi {
+  aktif: number;
+  total: number;
+  /** Rincian per tipe (tidak terpengaruh filter). Opsional untuk klien lama. */
+  perTipe?: Record<TipeLokasi, { total: number; aktif: number }>;
 }
 
 export interface LokasiOptions {
@@ -44,4 +51,20 @@ export interface LokasiOptions {
   poli: { value: string; label: string }[];
   /** Semua lokasi aktif, dipakai sebagai pilihan "Induk". indukId dipakai untuk mencegah siklus. */
   induk: { value: string; label: string; indukId: string | null }[];
+}
+
+/** GET /lokasi-pelayanan/{id}/keterkaitan */
+export interface KeterkaitanLokasi {
+  turunan: { id: number; kode: string; nama: string; tipe: TipeLokasi; aktif: boolean }[];
+  jumlahTurunan: number;
+  penempatan: { id: number; nama: string; peran: string; jabatan: string | null }[];
+  kunjunganHariIni: number;
+  jadwalMendatang: number;
+}
+
+/** POST /lokasi-pelayanan/import */
+export interface HasilImporLokasi {
+  dibuat: number;
+  diubah: number;
+  gagal: { baris: number; kode: string; pesan: string }[];
 }

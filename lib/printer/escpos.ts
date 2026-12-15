@@ -30,7 +30,7 @@ const CMD = {
   CUT_FULL: [0x1d, 0x56, 0x00],
 } as const;
 
-const DEFAULT_RECEIPT_SETTINGS: Required<ReceiptSettings> = {
+export const DEFAULT_RECEIPT_SETTINGS: Required<ReceiptSettings> = {
   show_institution_name: true,
   show_institution_address: false,
   show_institution_phone: false,
@@ -203,7 +203,10 @@ export async function encodeEscPosReceipt(
   nl();
   nl();
 
-  push(CMD.CUT_PARTIAL as unknown as number[]);
+  // Potong kertas hanya bila diminta (Pengaturan > Printer & Thermal); printer tanpa pemotong mengabaikannya.
+  if (options.autoCut !== false) {
+    push(CMD.CUT_PARTIAL as unknown as number[]);
+  }
 
   return new Uint8Array(out);
 }

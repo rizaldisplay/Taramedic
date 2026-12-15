@@ -1,6 +1,9 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+// Manajemen Klinik > SDMK > Divisi & Jabatan. Desain mockup dipertahankan (salinan di
+// ../_backup/divisi-jabatan-mockup-2026-12-13/); data dari /api/divisi-jabatan/{divisi|jabatan}.
+// Jabatan aktif menjadi pilihan "Jabatan" pada Penempatan di formulir SDMK.
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Briefcase,
   Building2,
@@ -20,416 +23,32 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { useDebouncedValue, useServerList } from '@/features/data-master/farmasi/components/useServerList';
+import type {
+  JenisMasterOrg,
+  MasterDivisiItem,
+  MasterJabatanItem,
+  RingkasanMasterOrg,
+  StatusMasterOrg,
+} from '@/types/domain/divisiJabatan';
+import {
+  KOLOM_IMPOR,
+  bacaCsv,
+  errorField,
+  eksporMasterOrg,
+  fetchDivisi,
+  fetchJabatan,
+  imporBertahap,
+  imporMasterOrg,
+  pesanError,
+  simpanMasterOrg,
+  ubahStatusMasterOrg,
+  unduhBlob,
+} from '../services/divisiJabatanApi';
 
-export type MasterOrgTabKey = 'divisi' | 'jabatan';
-export type OrgRecordStatusKey = 'aktif' | 'nonaktif';
-
-export interface MasterDivisiItem {
-  id: string;
-  kode: string;
-  nama: string;
-  keterangan?: string;
-  status: OrgRecordStatusKey;
-}
-
-export interface MasterJabatanItem {
-  id: string;
-  kode: string;
-  divisiId: string;
-  namaDivisi: string;
-  nama: string;
-  keterangan?: string;
-  status: OrgRecordStatusKey;
-}
-
-const DEFAULT_DIVISI_LIST: MasterDivisiItem[] = [
-  {
-    id: 'div-1',
-    kode: 'DIR',
-    nama: 'Direksi dan Manajemen',
-    keterangan:
-      'Kepemimpinan, kebijakan, dan pengelolaan fasilitas pelayanan kesehatan.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-2',
-    kode: 'FARMASI',
-    nama: 'Farmasi',
-    keterangan: 'Pelayanan kefarmasian, pengelolaan obat, dan BMHP.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-3',
-    kode: 'FRM',
-    nama: 'Farmasi',
-    keterangan: 'Farmasi',
-    status: 'aktif',
-  },
-  {
-    id: 'div-4',
-    kode: 'GIZI',
-    nama: 'Gizi dan Nutrisi',
-    keterangan: 'Asuhan gizi atau pelayanan nutrisi jika tersedia.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-5',
-    kode: 'GUDANG-FARMASI',
-    nama: 'Gudang Farmasi',
-    keterangan: 'Penerimaan, penyimpanan, dan distribusi persediaan farmasi.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-6',
-    kode: 'INTEGRASI-PELAPORAN',
-    nama: 'Integrasi dan Pelaporan Kesehatan',
-    keterangan: 'Pengelolaan interoperabilitas SATUSEHAT, BPJS, dan pelaporan.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-7',
-    kode: 'TI-GA',
-    nama: 'Teknologi Informasi dan General Affairs',
-    keterangan: 'Infrastruktur sistem informasi klinik dan urusan umum.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-8',
-    kode: 'LABORATORIUM',
-    nama: 'Laboratorium',
-    keterangan: 'Pemeriksaan penunjang diagnostik laboratorium klinik.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-9',
-    kode: 'KEUANGAN',
-    nama: 'Keuangan dan Akuntansi',
-    keterangan: 'Pengelolaan anggaran, kasir, penagihan, dan akuntansi.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-10',
-    kode: 'POLI-UMUM',
-    nama: 'Poliklinik Umum',
-    keterangan: 'Pelayanan pemeriksaan medis rawat jalan umum.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-11',
-    kode: 'POLI-GIGI',
-    nama: 'Poliklinik Gigi dan Mulut',
-    keterangan: 'Pelayanan kesehatan gigi dan tindakan odontologi.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-12',
-    kode: 'POLI-KIA',
-    nama: 'Kesehatan Ibu dan Anak (KIA)',
-    keterangan: 'Pelayanan antenatal, imunisasi, dan kesehatan anak.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-13',
-    kode: 'UGD',
-    nama: 'Unit Gawat Darurat',
-    keterangan: 'Penanganan kegawatdaruratan medis dan triase awal.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-14',
-    kode: 'KEPERAWATAN',
-    nama: 'Keperawatan dan Kebidanan',
-    keterangan: 'Koordinasi asuhan keperawatan dan praktik kebidanan.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-15',
-    kode: 'REKAM-MEDIS',
-    nama: 'Rekam Medis dan Informasi Kesehatan',
-    keterangan: 'Pengelolaan rekam medis elektronik dan koding diagnosis.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-16',
-    kode: 'PENDAFTARAN',
-    nama: 'Pendaftaran dan Admisi',
-    keterangan: 'Registrasi pasien, penjadwalan, dan informasi layanan.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-17',
-    kode: 'KASIR',
-    nama: 'Kasir dan Penagihan',
-    keterangan: 'Transaksi pembayaran pasien dan verifikasi tagihan.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-18',
-    kode: 'RADIOLOGI',
-    nama: 'Radiologi dan Pencitraan',
-    keterangan: 'Layanan diagnostik pencitraan medis.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-19',
-    kode: 'FISIOTERAPI',
-    nama: 'Rehabilitasi Medik dan Fisioterapi',
-    keterangan: 'Pemulihan fungsi fisik dan terapi rehabilitatif.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-20',
-    kode: 'CSSD',
-    nama: 'Sterilisasi Sentral (CSSD)',
-    keterangan: 'Dekontaminasi, pengemasan, dan sterilisasi instrumen medis.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-21',
-    kode: 'PPI',
-    nama: 'Pencegahan dan Pengendalian Infeksi',
-    keterangan: 'Surveilans dan kepatuhan standar pencegahan infeksi klinik.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-22',
-    kode: 'MUTU-K3',
-    nama: 'Mutu dan Keselamatan Pasien',
-    keterangan: 'Audit mutu klinis, manajemen risiko, dan K3 fasilitas.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-23',
-    kode: 'SDM-HRD',
-    nama: 'Sumber Daya Manusia dan Diklat',
-    keterangan: 'Administrasi kepegawaian, kredensial SDMK, dan pelatihan.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-24',
-    kode: 'PENGADAAN',
-    nama: 'Pengadaan dan Logistik',
-    keterangan: 'Perencanaan pembelian, vendor, dan persediaan non-medis.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-25',
-    kode: 'PEMELIHARAAN',
-    nama: 'Pemeliharaan Sarana dan Alkes',
-    keterangan: 'Kalibrasi alat kesehatan dan pemeliharaan gedung.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-26',
-    kode: 'KESLING',
-    nama: 'Kesehatan Lingkungan dan Limbah B3',
-    keterangan: 'Pengelolaan sanitasi klinik dan limbah medis.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-27',
-    kode: 'HUMAS',
-    nama: 'Hubungan Masyarakat dan Pemasaran',
-    keterangan: 'Komunikasi publik, kemitraan, dan edukasi kesehatan.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-28',
-    kode: 'CASEMIX',
-    nama: 'Penjaminan dan Klaim',
-    keterangan: 'Verifikasi berkas klaim BPJS Kesehatan dan asuransi mitra.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-29',
-    kode: 'MCU',
-    nama: 'Medical Check Up (MCU)',
-    keterangan: 'Layanan pemeriksaan kesehatan berkala dan korporasi.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-30',
-    kode: 'HOMECARE',
-    nama: 'Layanan Kunjungan Rumah',
-    keterangan: 'Pelayanan medis dan keperawatan di rumah pasien.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-31',
-    kode: 'SEKRETARIAT',
-    nama: 'Sekretariat dan Legal',
-    keterangan: 'Tata persuratan, perizinan operasional, dan kepatuhan regulasi.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-32',
-    kode: 'KEAMANAN',
-    nama: 'Keamanan dan Ketertiban',
-    keterangan: 'Pengamanan area fasilitas kesehatan dan parkir.',
-    status: 'aktif',
-  },
-  {
-    id: 'div-33',
-    kode: 'KEBERSIHAN',
-    nama: 'Tata Graha dan Kebersihan',
-    keterangan: 'Kebersihan ruang pelayanan dan area publik klinik.',
-    status: 'aktif',
-  },
-];
-
-const DEFAULT_JABATAN_LIST: MasterJabatanItem[] = [
-  {
-    id: 'jab-1',
-    kode: 'SATUSEHAT-ADMIN',
-    divisiId: 'div-6',
-    namaDivisi: 'Integrasi dan Pelaporan Kesehatan',
-    nama: 'Admin Integrasi SATUSEHAT',
-    keterangan:
-      'Administrasi pemetaan dan pemantauan integrasi sesuai kewenangan.',
-    status: 'aktif',
-  },
-  {
-    id: 'jab-2',
-    kode: 'SYSADMIN',
-    divisiId: 'div-7',
-    namaDivisi: 'Teknologi Informasi dan General Affairs',
-    nama: 'Administrator Sistem',
-    keterangan:
-      'Pengelolaan akun, konfigurasi, dan sistem sesuai kewenangan.',
-    status: 'aktif',
-  },
-  {
-    id: 'jab-3',
-    kode: 'AHLI-GIZI',
-    divisiId: 'div-4',
-    namaDivisi: 'Gizi dan Nutrisi',
-    nama: 'Ahli Gizi',
-    keterangan: 'Asuhan gizi sesuai kompetensi dan penugasan.',
-    status: 'aktif',
-  },
-  {
-    id: 'jab-4',
-    kode: 'ATLM',
-    divisiId: 'div-8',
-    namaDivisi: 'Laboratorium',
-    nama: 'Ahli Teknologi Laboratorium Medik',
-    keterangan:
-      'Pemeriksaan laboratorium sesuai kompetensi dan izin layanan.',
-    status: 'aktif',
-  },
-  {
-    id: 'jab-5',
-    kode: 'AKUNTAN',
-    divisiId: 'div-9',
-    namaDivisi: 'Keuangan dan Akuntansi',
-    nama: 'Akuntan',
-    keterangan: 'Pencatatan dan pelaporan akuntansi.',
-    status: 'aktif',
-  },
-  ...Array.from({ length: 51 }, (_, index) => {
-    const seq = index + 6;
-    const samples: Array<{
-      kode: string;
-      nama: string;
-      divisiId: string;
-      namaDivisi: string;
-      keterangan: string;
-    }> = [
-      {
-        kode: 'APOTEKER',
-        nama: 'Apoteker Penanggung Jawab',
-        divisiId: 'div-2',
-        namaDivisi: 'Farmasi',
-        keterangan: 'Pelayanan farmasi klinis dan verifikasi resep.',
-      },
-      {
-        kode: 'BIDAN-PELAKSANA',
-        nama: 'Bidan Pelaksana',
-        divisiId: 'div-12',
-        namaDivisi: 'Kesehatan Ibu dan Anak (KIA)',
-        keterangan: 'Asuhan kebidanan ibu hamil, nifas, dan imunisasi.',
-      },
-      {
-        kode: 'DOKTER-GIGI',
-        nama: 'Dokter Gigi',
-        divisiId: 'div-11',
-        namaDivisi: 'Poliklinik Gigi dan Mulut',
-        keterangan: 'Pemeriksaan dan tindakan medis kesehatan gigi.',
-      },
-      {
-        kode: 'DOKTER-UMUM',
-        nama: 'Dokter Umum',
-        divisiId: 'div-10',
-        namaDivisi: 'Poliklinik Umum',
-        keterangan: 'Pemeriksaan medis, diagnosis, dan tata laksana pasien.',
-      },
-      {
-        kode: 'PERAWAT-PELAKSANA',
-        nama: 'Perawat Pelaksana',
-        divisiId: 'div-14',
-        namaDivisi: 'Keperawatan dan Kebidanan',
-        keterangan: 'Pengkajian awal dan tindakan keperawatan.',
-      },
-      {
-        kode: 'STAF-PENDAFTARAN',
-        nama: 'Staf Pendaftaran & Admisi',
-        divisiId: 'div-16',
-        namaDivisi: 'Pendaftaran dan Admisi',
-        keterangan: 'Registrasi pasien baru, lama, dan antrean poli.',
-      },
-      {
-        kode: 'STAF-KASIR',
-        nama: 'Staf Kasir',
-        divisiId: 'div-17',
-        namaDivisi: 'Kasir dan Penagihan',
-        keterangan: 'Penyelesaian transaksi pembayaran dan kuitansi.',
-      },
-      {
-        kode: 'TTK-FARMASI',
-        nama: 'Tenaga Teknis Kefarmasian',
-        divisiId: 'div-2',
-        namaDivisi: 'Farmasi',
-        keterangan: 'Penyiapan dan peracikan obat sesuai resep dokter.',
-      },
-      {
-        kode: 'PMIK-RM',
-        nama: 'Perekam Medis dan Informasi Kesehatan',
-        divisiId: 'div-15',
-        namaDivisi: 'Rekam Medis dan Informasi Kesehatan',
-        keterangan: 'Koding ICD-10/ICD-9-CM dan pengelolaan rekam medis.',
-      },
-      {
-        kode: 'KEPALA-KLINIK',
-        nama: 'Kepala Klinik',
-        divisiId: 'div-1',
-        namaDivisi: 'Direksi dan Manajemen',
-        keterangan: 'Penanggung jawab operasional dan mutu klinik.',
-      },
-    ];
-    const template = samples[index % samples.length];
-    const suffix = Math.floor(index / samples.length) + 1;
-
-    return {
-      id: `jab-${seq}`,
-      kode: suffix > 1 ? `${template.kode}-${suffix}` : template.kode,
-      divisiId: template.divisiId,
-      namaDivisi: template.namaDivisi,
-      nama:
-        suffix > 1 ? `${template.nama} (Unit ${suffix})` : template.nama,
-      keterangan: template.keterangan,
-      status: 'aktif' as OrgRecordStatusKey,
-    };
-  }),
-];
-
-function generateUpperCode(rawName: string, fallbackPrefix: string): string {
-  const cleaned = rawName
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return cleaned || `${fallbackPrefix}-${Date.now().toString().slice(-4)}`;
-}
+export type { MasterDivisiItem, MasterJabatanItem };
+export type MasterOrgTabKey = JenisMasterOrg;
+export type OrgRecordStatusKey = StatusMasterOrg;
 
 function buildPaginationPages(
   currentPage: number,
@@ -450,40 +69,41 @@ function buildPaginationPages(
   return [1, 'ellipsis', currentPage, 'ellipsis', totalPages];
 }
 
-export default function MasterDivisiDanJabatan({
-  initialDivisi = DEFAULT_DIVISI_LIST,
-  initialJabatan = DEFAULT_JABATAN_LIST,
-  onAddDivisi,
-  onUpdateDivisi,
-  onAddJabatan,
-  onUpdateJabatan,
-}: {
-  initialDivisi?: MasterDivisiItem[];
-  initialJabatan?: MasterJabatanItem[];
-  onAddDivisi?: (item: MasterDivisiItem) => void;
-  onUpdateDivisi?: (item: MasterDivisiItem) => void;
-  onAddJabatan?: (item: MasterJabatanItem) => void;
-  onUpdateJabatan?: (item: MasterJabatanItem) => void;
-}) {
-  const [activeTab, setActiveTab] = useState<MasterOrgTabKey>('divisi');
+function GalatIsian({ pesan }: { pesan?: string }) {
+  return pesan ? <p className="text-[11px] text-rose-600 mt-1">{pesan}</p> : null;
+}
 
-  // State Data Master Divisi & Master Jabatan
-  const [divisiList, setDivisiList] =
-    useState<MasterDivisiItem[]>(initialDivisi);
-  const [jabatanList, setJabatanList] =
-    useState<MasterJabatanItem[]>(initialJabatan);
+const csvSel = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+
+const TEMPLATE: Record<JenisMasterOrg, string[]> = {
+  divisi: ['TI', 'Teknologi Informasi', 'Pengelolaan sistem informasi klinik', 'aktif'],
+  jabatan: ['STAF-IT', 'TI', 'Teknologi Informasi', 'Staf IT', 'Dukungan teknis perangkat klinik', 'aktif'],
+};
+
+const RINGKASAN_KOSONG: RingkasanMasterOrg = { divisi: { aktif: 0, total: 0 }, jabatan: { aktif: 0, total: 0 } };
+
+export default function MasterDivisiDanJabatan() {
+  const [activeTab, setActiveTab] = useState<MasterOrgTabKey>('divisi');
+  const [ringkasan, setRingkasan] = useState<RingkasanMasterOrg>(RINGKASAN_KOSONG);
+  const [bisaKelola, setBisaKelola] = useState(false);
+  const [umpanBalik, setUmpanBalik] = useState<{ pesan: string; galat: boolean } | null>(null);
+  const [proses, setProses] = useState(false);
+  const beriTahu = useCallback((pesan: string, galat = false) => setUmpanBalik({ pesan, galat }), []);
 
   // State Form Tambah Divisi
   const [newDivisiNama, setNewDivisiNama] = useState('');
   const [newDivisiKeterangan, setNewDivisiKeterangan] = useState('');
+  const [galatDivisi, setGalatDivisi] = useState<Record<string, string>>({});
 
   // State Form Tambah Jabatan
   const [newJabatanDivisiId, setNewJabatanDivisiId] = useState('');
   const [newJabatanNama, setNewJabatanNama] = useState('');
   const [newJabatanKeterangan, setNewJabatanKeterangan] = useState('');
+  const [galatJabatan, setGalatJabatan] = useState<Record<string, string>>({});
 
   // State Filter & Pagination Divisi
   const [divisiSearch, setDivisiSearch] = useState('');
+  const cariDivisi = useDebouncedValue(divisiSearch.trim(), 350);
   const [divisiStatusFilter, setDivisiStatusFilter] = useState<
     'ALL' | OrgRecordStatusKey
   >('ALL');
@@ -492,6 +112,7 @@ export default function MasterDivisiDanJabatan({
 
   // State Filter & Pagination Jabatan
   const [jabatanSearch, setJabatanSearch] = useState('');
+  const cariJabatan = useDebouncedValue(jabatanSearch.trim(), 350);
   const [jabatanStatusFilter, setJabatanStatusFilter] = useState<
     'ALL' | OrgRecordStatusKey
   >('ALL');
@@ -504,298 +125,281 @@ export default function MasterDivisiDanJabatan({
   );
   const [editingJabatan, setEditingJabatan] =
     useState<MasterJabatanItem | null>(null);
+  const [galatEdit, setGalatEdit] = useState<Record<string, string>>({});
 
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Divisi aktif untuk dropdown pendaftaran jabatan baru
-  const activeDivisiOptions = useMemo(
-    () => divisiList.filter((d) => d.status === 'aktif'),
-    [divisiList],
+  // ── Data dari server ──
+  const filterDivisi = {
+    search: cariDivisi,
+    status: divisiStatusFilter === 'ALL' ? '' : divisiStatusFilter,
+    page: divisiCurrentPage,
+    perPage: divisiPageSize,
+  } as const;
+  const daftarDivisi = useServerList<MasterDivisiItem>(
+    () =>
+      fetchDivisi(filterDivisi).then((r) => {
+        setRingkasan(r.ringkasan);
+        setBisaKelola(r.bisaKelola);
+        return r;
+      }),
+    JSON.stringify(filterDivisi),
+    (p) => beriTahu(p, true),
   );
+
+  const filterJabatan = {
+    search: cariJabatan,
+    status: jabatanStatusFilter === 'ALL' ? '' : jabatanStatusFilter,
+    page: jabatanCurrentPage,
+    perPage: jabatanPageSize,
+  } as const;
+  const daftarJabatan = useServerList<MasterJabatanItem>(
+    () =>
+      fetchJabatan(filterJabatan).then((r) => {
+        setRingkasan(r.ringkasan);
+        setBisaKelola(r.bisaKelola);
+        return r;
+      }),
+    JSON.stringify(filterJabatan),
+    (p) => beriTahu(p, true),
+  );
+
+  // Divisi aktif untuk dropdown jabatan (dimuat ulang setiap daftar divisi berubah).
+  const [activeDivisiOptions, setActiveDivisiOptions] = useState<MasterDivisiItem[]>([]);
+  useEffect(() => {
+    let batal = false;
+    fetchDivisi({ status: 'aktif', perPage: 100 })
+      .then((r) => !batal && setActiveDivisiOptions(r.data))
+      .catch(() => undefined); // daftar utama sudah menampilkan galat
+    return () => {
+      batal = true;
+    };
+  }, [daftarDivisi.version]);
+
+  const muatUlang = () => {
+    daftarDivisi.reload();
+    daftarJabatan.reload();
+  };
 
   // Hitungan statistik header
-  const activeDivisiCount = useMemo(
-    () => divisiList.filter((d) => d.status === 'aktif').length,
-    [divisiList],
-  );
-  const activeJabatanCount = useMemo(
-    () => jabatanList.filter((j) => j.status === 'aktif').length,
-    [jabatanList],
-  );
+  const activeDivisiCount = ringkasan.divisi.aktif;
+  const activeJabatanCount = ringkasan.jabatan.aktif;
 
-  // Filter Divisi
-  const filteredDivisi = useMemo(() => {
-    return divisiList.filter((item) => {
-      if (
-        divisiStatusFilter !== 'ALL' &&
-        item.status !== divisiStatusFilter
-      ) {
-        return false;
-      }
+  // Pagination (diproses server)
+  const paginatedDivisi = daftarDivisi.items;
+  const divisiTotal = daftarDivisi.meta.totalData;
+  const safeDivisiPage = daftarDivisi.meta.currentPage;
+  const divisiTotalPages = Math.max(1, daftarDivisi.meta.lastPage);
+  const divisiStartNum = divisiTotal === 0 ? 0 : (safeDivisiPage - 1) * daftarDivisi.meta.perPage + 1;
+  const divisiEndNum = Math.min(safeDivisiPage * daftarDivisi.meta.perPage, divisiTotal);
 
-      if (divisiSearch.trim() !== '') {
-        const q = divisiSearch.toLowerCase();
-        const match =
-          item.nama.toLowerCase().includes(q) ||
-          item.kode.toLowerCase().includes(q) ||
-          (item.keterangan ?? '').toLowerCase().includes(q);
-        if (!match) return false;
-      }
+  const paginatedJabatan = daftarJabatan.items;
+  const jabatanTotal = daftarJabatan.meta.totalData;
+  const safeJabatanPage = daftarJabatan.meta.currentPage;
+  const jabatanTotalPages = Math.max(1, daftarJabatan.meta.lastPage);
+  const jabatanStartNum = jabatanTotal === 0 ? 0 : (safeJabatanPage - 1) * daftarJabatan.meta.perPage + 1;
+  const jabatanEndNum = Math.min(safeJabatanPage * daftarJabatan.meta.perPage, jabatanTotal);
 
-      return true;
-    });
-  }, [divisiList, divisiStatusFilter, divisiSearch]);
-
-  // Filter Jabatan
-  const filteredJabatan = useMemo(() => {
-    return jabatanList.filter((item) => {
-      if (
-        jabatanStatusFilter !== 'ALL' &&
-        item.status !== jabatanStatusFilter
-      ) {
-        return false;
-      }
-
-      if (jabatanSearch.trim() !== '') {
-        const q = jabatanSearch.toLowerCase();
-        const match =
-          item.nama.toLowerCase().includes(q) ||
-          item.kode.toLowerCase().includes(q) ||
-          item.namaDivisi.toLowerCase().includes(q) ||
-          (item.keterangan ?? '').toLowerCase().includes(q);
-        if (!match) return false;
-      }
-
-      return true;
-    });
-  }, [jabatanList, jabatanStatusFilter, jabatanSearch]);
-
-  // Pagination Divisi
-  const divisiTotalPages = Math.max(
-    1,
-    Math.ceil(filteredDivisi.length / divisiPageSize),
-  );
-  const safeDivisiPage = Math.min(divisiCurrentPage, divisiTotalPages);
-  const paginatedDivisi = useMemo(() => {
-    const startIdx = (safeDivisiPage - 1) * divisiPageSize;
-    return filteredDivisi.slice(startIdx, startIdx + divisiPageSize);
-  }, [filteredDivisi, safeDivisiPage, divisiPageSize]);
-
-  const divisiStartNum =
-    filteredDivisi.length === 0
-      ? 0
-      : (safeDivisiPage - 1) * divisiPageSize + 1;
-  const divisiEndNum = Math.min(
-    safeDivisiPage * divisiPageSize,
-    filteredDivisi.length,
-  );
-
-  // Pagination Jabatan
-  const jabatanTotalPages = Math.max(
-    1,
-    Math.ceil(filteredJabatan.length / jabatanPageSize),
-  );
-  const safeJabatanPage = Math.min(jabatanCurrentPage, jabatanTotalPages);
-  const paginatedJabatan = useMemo(() => {
-    const startIdx = (safeJabatanPage - 1) * jabatanPageSize;
-    return filteredJabatan.slice(startIdx, startIdx + jabatanPageSize);
-  }, [filteredJabatan, safeJabatanPage, jabatanPageSize]);
-
-  const jabatanStartNum =
-    filteredJabatan.length === 0
-      ? 0
-      : (safeJabatanPage - 1) * jabatanPageSize + 1;
-  const jabatanEndNum = Math.min(
-    safeJabatanPage * jabatanPageSize,
-    filteredJabatan.length,
-  );
+  // Pilihan divisi di modal edit jabatan: divisi aktif + divisi saat ini (walau nonaktif).
+  const opsiDivisiEdit =
+    editingJabatan && editingJabatan.divisiId && !activeDivisiOptions.some((d) => d.id === editingJabatan.divisiId)
+      ? [
+          ...activeDivisiOptions,
+          { id: editingJabatan.divisiId, kode: '', nama: `${editingJabatan.namaDivisi} (nonaktif)`, keterangan: null, status: 'nonaktif' as const },
+        ]
+      : activeDivisiOptions;
 
   // Handlers Tambah Divisi
-  const handleAddDivisiSubmit = (e: React.FormEvent) => {
+  const handleAddDivisiSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newDivisiNama.trim()) return;
-
-    const created: MasterDivisiItem = {
-      id: `div-${Date.now()}`,
-      kode: generateUpperCode(newDivisiNama, 'DIV'),
-      nama: newDivisiNama.trim(),
-      keterangan: newDivisiKeterangan.trim() || undefined,
-      status: 'aktif',
-    };
-
-    setDivisiList((prev) => [created, ...prev]);
-    onAddDivisi?.(created);
-    setNewDivisiNama('');
-    setNewDivisiKeterangan('');
-    setDivisiCurrentPage(1);
+    if (!newDivisiNama.trim() || proses) return;
+    setProses(true);
+    setGalatDivisi({});
+    try {
+      const created = await simpanMasterOrg<MasterDivisiItem>('divisi', null, {
+        nama: newDivisiNama.trim(),
+        keterangan: newDivisiKeterangan.trim(),
+      });
+      setNewDivisiNama('');
+      setNewDivisiKeterangan('');
+      setDivisiCurrentPage(1);
+      daftarDivisi.reload();
+      beriTahu(`Divisi ${created.nama} (${created.kode}) ditambahkan.`);
+    } catch (err) {
+      const f = errorField(err);
+      if (Object.keys(f).length) setGalatDivisi(f);
+      else beriTahu(pesanError(err, 'Gagal menambah divisi.'), true);
+    } finally {
+      setProses(false);
+    }
   };
 
   // Handlers Tambah Jabatan
-  const handleAddJabatanSubmit = (e: React.FormEvent) => {
+  const handleAddJabatanSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newJabatanDivisiId || !newJabatanNama.trim()) return;
-
-    const targetDivisi = divisiList.find((d) => d.id === newJabatanDivisiId);
-    if (!targetDivisi) return;
-
-    const created: MasterJabatanItem = {
-      id: `jab-${Date.now()}`,
-      kode: generateUpperCode(newJabatanNama, 'JAB'),
-      divisiId: targetDivisi.id,
-      namaDivisi: targetDivisi.nama,
-      nama: newJabatanNama.trim(),
-      keterangan: newJabatanKeterangan.trim() || undefined,
-      status: 'aktif',
-    };
-
-    setJabatanList((prev) => [created, ...prev]);
-    onAddJabatan?.(created);
-    setNewJabatanNama('');
-    setNewJabatanKeterangan('');
-    setJabatanCurrentPage(1);
+    if (!newJabatanDivisiId || !newJabatanNama.trim() || proses) return;
+    setProses(true);
+    setGalatJabatan({});
+    try {
+      const created = await simpanMasterOrg<MasterJabatanItem>('jabatan', null, {
+        divisiId: newJabatanDivisiId,
+        nama: newJabatanNama.trim(),
+        keterangan: newJabatanKeterangan.trim(),
+      });
+      setNewJabatanNama('');
+      setNewJabatanKeterangan('');
+      setJabatanCurrentPage(1);
+      daftarJabatan.reload();
+      beriTahu(`Jabatan ${created.nama} (${created.kode}) ditambahkan dan bisa dipilih pada penempatan SDMK.`);
+    } catch (err) {
+      const f = errorField(err);
+      if (Object.keys(f).length) setGalatJabatan(f);
+      else beriTahu(pesanError(err, 'Gagal menambah jabatan.'), true);
+    } finally {
+      setProses(false);
+    }
   };
 
   // Toggle Status Divisi
-  const handleToggleDivisiStatus = (item: MasterDivisiItem) => {
+  const handleToggleDivisiStatus = async (item: MasterDivisiItem) => {
+    if (proses) return;
     const nextStatus: OrgRecordStatusKey =
       item.status === 'aktif' ? 'nonaktif' : 'aktif';
-    const updated: MasterDivisiItem = { ...item, status: nextStatus };
-
-    setDivisiList((prev) =>
-      prev.map((d) => (d.id === item.id ? updated : d)),
-    );
-    if (nextStatus === 'nonaktif' && newJabatanDivisiId === item.id) {
-      setNewJabatanDivisiId('');
+    setProses(true);
+    try {
+      await ubahStatusMasterOrg('divisi', item.id, nextStatus);
+      if (nextStatus === 'nonaktif' && newJabatanDivisiId === item.id) {
+        setNewJabatanDivisiId('');
+      }
+      muatUlang();
+      beriTahu(`Divisi ${item.nama} ${nextStatus === 'aktif' ? 'diaktifkan' : 'dinonaktifkan'}.`);
+    } catch (err) {
+      beriTahu(pesanError(err, 'Gagal mengubah status divisi.'), true);
+    } finally {
+      setProses(false);
     }
-    onUpdateDivisi?.(updated);
   };
 
   // Toggle Status Jabatan
-  const handleToggleJabatanStatus = (item: MasterJabatanItem) => {
+  const handleToggleJabatanStatus = async (item: MasterJabatanItem) => {
+    if (proses) return;
     const nextStatus: OrgRecordStatusKey =
       item.status === 'aktif' ? 'nonaktif' : 'aktif';
-    const updated: MasterJabatanItem = { ...item, status: nextStatus };
-
-    setJabatanList((prev) =>
-      prev.map((j) => (j.id === item.id ? updated : j)),
-    );
-    onUpdateJabatan?.(updated);
-  };
-
-  // CSV Template & Ekspor Data
-  const handleDownloadCsv = (onlyTemplate: boolean) => {
-    if (activeTab === 'divisi') {
-      const header = 'kode,nama_divisi,keterangan,status';
-      const rows = onlyTemplate
-        ? ['TI,Teknologi Informasi,Pengelolaan sistem informasi klinik,aktif']
-        : divisiList.map(
-            (d) =>
-              `${d.kode},"${d.nama.replace(/"/g, '""')}","${(
-                d.keterangan ?? ''
-              ).replace(/"/g, '""')}",${d.status}`,
-          );
-      const blob = new Blob([[header, ...rows].join('\n')], {
-        type: 'text/csv;charset=utf-8;',
-      });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = onlyTemplate
-        ? 'template-master-divisi.csv'
-        : 'data-master-divisi.csv';
-      link.click();
-      URL.revokeObjectURL(url);
-    } else {
-      const header = 'kode,kode_divisi,nama_divisi,nama_jabatan,keterangan,status';
-      const rows = onlyTemplate
-        ? [
-            'STAF-IT,TI-GA,Teknologi Informasi dan General Affairs,Staf IT,Dukungan teknis perangkat klinik,aktif',
-          ]
-        : jabatanList.map((j) => {
-            const divCode =
-              divisiList.find((d) => d.id === j.divisiId)?.kode ?? 'UMUM';
-            return `${j.kode},${divCode},"${j.namaDivisi.replace(
-              /"/g,
-              '""',
-            )}","${j.nama.replace(/"/g, '""')}","${(
-              j.keterangan ?? ''
-            ).replace(/"/g, '""')}",${j.status}`;
-          });
-      const blob = new Blob([[header, ...rows].join('\n')], {
-        type: 'text/csv;charset=utf-8;',
-      });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = onlyTemplate
-        ? 'template-master-jabatan.csv'
-        : 'data-master-jabatan.csv';
-      link.click();
-      URL.revokeObjectURL(url);
+    setProses(true);
+    try {
+      const hasil = await ubahStatusMasterOrg('jabatan', item.id, nextStatus);
+      daftarJabatan.reload();
+      beriTahu(
+        nextStatus === 'aktif'
+          ? `Jabatan ${item.nama} diaktifkan.`
+          : `Jabatan ${item.nama} dinonaktifkan.` +
+              (hasil.jumlahPenempatan > 0 ? ` ${hasil.jumlahPenempatan} penempatan SDMK tetap menyimpan jabatan ini.` : ''),
+      );
+    } catch (err) {
+      beriTahu(pesanError(err, 'Gagal mengubah status jabatan.'), true);
+    } finally {
+      setProses(false);
     }
   };
 
-  // CSV Impor
+  // Simpan Edit
+  const simpanEditDivisi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingDivisi || proses) return;
+    setProses(true);
+    setGalatEdit({});
+    try {
+      await simpanMasterOrg('divisi', editingDivisi.id, {
+        kode: editingDivisi.kode,
+        nama: editingDivisi.nama,
+        keterangan: editingDivisi.keterangan ?? '',
+      });
+      setEditingDivisi(null);
+      muatUlang();
+      beriTahu('Perubahan divisi disimpan.');
+    } catch (err) {
+      const f = errorField(err);
+      setGalatEdit(Object.keys(f).length ? f : { umum: pesanError(err, 'Gagal menyimpan perubahan.') });
+    } finally {
+      setProses(false);
+    }
+  };
+
+  const simpanEditJabatan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingJabatan || proses) return;
+    setProses(true);
+    setGalatEdit({});
+    try {
+      await simpanMasterOrg('jabatan', editingJabatan.id, {
+        kode: editingJabatan.kode,
+        divisiId: editingJabatan.divisiId,
+        nama: editingJabatan.nama,
+        keterangan: editingJabatan.keterangan ?? '',
+      });
+      setEditingJabatan(null);
+      daftarJabatan.reload();
+      beriTahu('Perubahan jabatan disimpan.');
+    } catch (err) {
+      const f = errorField(err);
+      setGalatEdit(Object.keys(f).length ? f : { umum: pesanError(err, 'Gagal menyimpan perubahan.') });
+    } finally {
+      setProses(false);
+    }
+  };
+
+  // CSV Template (lokal) & Ekspor Data (server, mengikuti filter)
+  const handleDownloadCsv = async (onlyTemplate: boolean) => {
+    if (onlyTemplate) {
+      const isi = [KOLOM_IMPOR[activeTab].join(','), TEMPLATE[activeTab].map(csvSel).join(',')].join('\n');
+      unduhBlob(`template-master-${activeTab}.csv`, new Blob(['﻿' + isi + '\n'], { type: 'text/csv;charset=utf-8' }));
+      return;
+    }
+    try {
+      const f = activeTab === 'divisi' ? filterDivisi : filterJabatan;
+      unduhBlob(`data-master-${activeTab}.csv`, await eksporMasterOrg(activeTab, f));
+    } catch (err) {
+      beriTahu(pesanError(err, 'Gagal mengekspor data.'), true);
+    }
+  };
+
+  // CSV Impor (upsert per kode di server)
   const handleImportCsv = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    const jenis = activeTab;
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result !== 'string') return;
-      const lines = reader.result
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-
-      if (lines.length <= 1) return;
-
-      if (activeTab === 'divisi') {
-        const imported: MasterDivisiItem[] = lines.slice(1).map((line, idx) => {
-          const cols = line
-            .split(',')
-            .map((c) => c.replace(/^"|"$/g, '').trim());
-          return {
-            id: `div-imp-${Date.now()}-${idx}`,
-            kode: cols[0] || generateUpperCode(cols[1] || 'DIV', 'DIV'),
-            nama: cols[1] || 'Divisi Baru',
-            keterangan: cols[2] || undefined,
-            status:
-              cols[3]?.toLowerCase() === 'nonaktif' ? 'nonaktif' : 'aktif',
-          };
-        });
-        setDivisiList((prev) => [...imported, ...prev]);
-      } else {
-        const fallbackDiv = activeDivisiOptions[0] ?? divisiList[0];
-        const imported: MasterJabatanItem[] = lines
-          .slice(1)
-          .map((line, idx) => {
-            const cols = line
-              .split(',')
-              .map((c) => c.replace(/^"|"$/g, '').trim());
-            const matchedDiv =
-              divisiList.find(
-                (d) =>
-                  d.kode.toLowerCase() === (cols[1] ?? '').toLowerCase() ||
-                  d.nama.toLowerCase() === (cols[2] ?? '').toLowerCase(),
-              ) ?? fallbackDiv;
-
-            return {
-              id: `jab-imp-${Date.now()}-${idx}`,
-              kode: cols[0] || generateUpperCode(cols[3] || 'JAB', 'JAB'),
-              divisiId: matchedDiv?.id ?? 'div-1',
-              namaDivisi: matchedDiv?.nama ?? 'Direksi dan Manajemen',
-              nama: cols[3] || 'Jabatan Baru',
-              keterangan: cols[4] || undefined,
-              status:
-                cols[5]?.toLowerCase() === 'nonaktif' ? 'nonaktif' : 'aktif',
-            };
-          });
-        setJabatanList((prev) => [...imported, ...prev]);
+      const kunci = jenis === 'divisi' ? ['nama_divisi'] : ['nama_jabatan'];
+      const { rows, headerValid } = bacaCsv(reader.result, KOLOM_IMPOR[jenis], kunci);
+      if (!headerValid || rows.length === 0) {
+        beriTahu(`Berkas tidak sesuai template ${jenis}. Unduh template lalu isi ulang.`, true);
+        return;
+      }
+      if (rows.length > 500) {
+        beriTahu('Maksimal 500 baris per impor.', true);
+        return;
+      }
+      setProses(true);
+      try {
+        const h = await imporBertahap(rows, (batch) => imporMasterOrg(jenis, batch), () => undefined);
+        muatUlang();
+        const gagal = h.gagal.slice(0, 3).map((g) => `baris ${g.baris}: ${g.pesan}`).join('; ');
+        beriTahu(
+          `Impor ${jenis}: ${h.dibuat} baru, ${h.diperbarui} diperbarui, ${h.tidakBerubah} tanpa perubahan, ${h.gagal.length} gagal` +
+            (gagal ? ` (${gagal}${h.gagal.length > 3 ? '; …' : ''}).` : '.'),
+          h.gagal.length > 0,
+        );
+      } catch (err) {
+        beriTahu(pesanError(err, 'Impor gagal.'), true);
+      } finally {
+        setProses(false);
       }
     };
     reader.readAsText(file);
-    e.target.value = '';
   };
 
   return (
@@ -809,6 +413,27 @@ export default function MasterDivisiDanJabatan({
           catatan SDMK lama.
         </p>
       </div>
+
+      {umpanBalik && (
+        <div
+          role={umpanBalik.galat ? 'alert' : 'status'}
+          className={`rounded-xl border px-4 py-3 flex items-start justify-between gap-2.5 text-xs ${
+            umpanBalik.galat
+              ? 'border-rose-200 bg-rose-50 text-rose-700'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          <p>{umpanBalik.pesan}</p>
+          <button
+            type="button"
+            onClick={() => setUmpanBalik(null)}
+            aria-label="Tutup pesan"
+            className="shrink-0 rounded p-0.5 hover:bg-white/60 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* 2. KARTU UTAMA MASTER DIVISI & MASTER JABATAN */}
       <section className="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
@@ -880,8 +505,8 @@ export default function MasterDivisiDanJabatan({
               </h1>
               <p className="text-xs text-slate-400">
                 {activeTab === 'divisi'
-                  ? `${activeDivisiCount} aktif · ${divisiList.length} total`
-                  : `${activeJabatanCount} aktif · ${jabatanList.length} total`}
+                  ? `${activeDivisiCount} aktif · ${ringkasan.divisi.total} total`
+                  : `${activeJabatanCount} aktif · ${ringkasan.jabatan.total} total`}
               </p>
             </div>
           </div>
@@ -899,6 +524,7 @@ export default function MasterDivisiDanJabatan({
             <button
               type="button"
               onClick={() => handleDownloadCsv(false)}
+              disabled={proses}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-slate-500" />
@@ -915,7 +541,8 @@ export default function MasterDivisiDanJabatan({
             <button
               type="button"
               onClick={() => importFileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer"
+              disabled={!bisaKelola || proses}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Upload className="w-3.5 h-3.5 text-slate-500" />
               <span>Impor</span>
@@ -952,6 +579,7 @@ export default function MasterDivisiDanJabatan({
                 <p className="text-[11px] text-slate-400 mt-1">
                   Kode divisi akan dibuat otomatis setelah disimpan.
                 </p>
+                <GalatIsian pesan={galatDivisi.nama ?? galatDivisi.kode} />
               </div>
 
               <div>
@@ -967,14 +595,17 @@ export default function MasterDivisiDanJabatan({
                   value={newDivisiKeterangan}
                   onChange={(e) => setNewDivisiKeterangan(e.target.value)}
                   placeholder="Keterangan singkat (opsional)"
+                  maxLength={255}
                   className="w-full border border-slate-200 rounded-lg px-3.5 py-2.5 text-xs sm:text-[13px] text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-[#009bb8] focus:ring-2 focus:ring-[#009bb8]/15"
                 />
+                <GalatIsian pesan={galatDivisi.keterangan} />
               </div>
 
               <div className="lg:pt-[22px]">
                 <button
                   type="submit"
-                  className="w-full lg:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0d7c94] hover:bg-[#0a687d] active:bg-[#085668] text-white text-xs sm:text-[13px] font-semibold shadow-2xs transition-colors cursor-pointer"
+                  disabled={!bisaKelola || proses}
+                  className="w-full lg:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0d7c94] hover:bg-[#0a687d] active:bg-[#085668] text-white text-xs sm:text-[13px] font-semibold shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>Tambah divisi</span>
@@ -1027,10 +658,14 @@ export default function MasterDivisiDanJabatan({
             </div>
 
             {/* Daftar Kartu Divisi */}
-            <div className="px-5 pb-4 space-y-2.5">
+            <div className={`px-5 pb-4 space-y-2.5${daftarDivisi.refreshing ? ' opacity-60 transition-opacity' : ' transition-opacity'}`}>
               {paginatedDivisi.length === 0 ? (
                 <div className="rounded-xl border border-slate-200/80 py-10 px-4 text-center text-xs text-slate-400">
-                  Tidak ada data divisi yang sesuai filter pencarian.
+                  {daftarDivisi.loading
+                    ? 'Memuat divisi…'
+                    : divisiSearch || divisiStatusFilter !== 'ALL'
+                      ? 'Tidak ada data divisi yang sesuai filter pencarian.'
+                      : 'Belum ada divisi. Tambahkan divisi pertama di atas atau impor dari CSV.'}
                 </div>
               ) : (
                 paginatedDivisi.map((div) => (
@@ -1063,8 +698,12 @@ export default function MasterDivisiDanJabatan({
 
                       <button
                         type="button"
-                        onClick={() => setEditingDivisi(div)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer"
+                        onClick={() => {
+                          setGalatEdit({});
+                          setEditingDivisi(div);
+                        }}
+                        disabled={!bisaKelola}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Pencil className="w-3.5 h-3.5 text-slate-500" />
                         <span>Edit</span>
@@ -1073,7 +712,8 @@ export default function MasterDivisiDanJabatan({
                       <button
                         type="button"
                         onClick={() => handleToggleDivisiStatus(div)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer"
+                        disabled={!bisaKelola || proses}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {div.status === 'aktif' ? (
                           <>
@@ -1102,7 +742,7 @@ export default function MasterDivisiDanJabatan({
                   </strong>{' '}
                   dari{' '}
                   <strong className="font-semibold text-slate-700">
-                    {filteredDivisi.length}
+                    {divisiTotal}
                   </strong>{' '}
                   Divisi
                 </span>
@@ -1236,6 +876,7 @@ export default function MasterDivisiDanJabatan({
                   </select>
                   <ChevronDown className="w-3.5 h-3.5 text-slate-500 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
+                <GalatIsian pesan={galatJabatan.divisiId} />
               </div>
 
               <div>
@@ -1257,6 +898,7 @@ export default function MasterDivisiDanJabatan({
                 <p className="text-[11px] text-slate-400 mt-1">
                   Kode jabatan akan dibuat otomatis setelah disimpan.
                 </p>
+                <GalatIsian pesan={galatJabatan.nama ?? galatJabatan.kode} />
               </div>
 
               <div>
@@ -1272,14 +914,17 @@ export default function MasterDivisiDanJabatan({
                   value={newJabatanKeterangan}
                   onChange={(e) => setNewJabatanKeterangan(e.target.value)}
                   placeholder="Keterangan singkat (opsional)"
+                  maxLength={255}
                   className="w-full border border-slate-200 rounded-lg px-3.5 py-2.5 text-xs sm:text-[13px] text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-[#009bb8] focus:ring-2 focus:ring-[#009bb8]/15"
                 />
+                <GalatIsian pesan={galatJabatan.keterangan} />
               </div>
 
               <div className="lg:pt-[22px]">
                 <button
                   type="submit"
-                  className="w-full lg:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0d7c94] hover:bg-[#0a687d] active:bg-[#085668] text-white text-xs sm:text-[13px] font-semibold shadow-2xs transition-colors cursor-pointer"
+                  disabled={!bisaKelola || proses}
+                  className="w-full lg:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0d7c94] hover:bg-[#0a687d] active:bg-[#085668] text-white text-xs sm:text-[13px] font-semibold shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>Tambah jabatan</span>
@@ -1332,10 +977,14 @@ export default function MasterDivisiDanJabatan({
             </div>
 
             {/* Daftar Kartu Jabatan */}
-            <div className="px-5 pb-4 space-y-2.5">
+            <div className={`px-5 pb-4 space-y-2.5${daftarJabatan.refreshing ? ' opacity-60 transition-opacity' : ' transition-opacity'}`}>
               {paginatedJabatan.length === 0 ? (
                 <div className="rounded-xl border border-slate-200/80 py-10 px-4 text-center text-xs text-slate-400">
-                  Tidak ada data jabatan yang sesuai filter pencarian.
+                  {daftarJabatan.loading
+                    ? 'Memuat jabatan…'
+                    : jabatanSearch || jabatanStatusFilter !== 'ALL'
+                      ? 'Tidak ada data jabatan yang sesuai filter pencarian.'
+                      : 'Belum ada jabatan. Tambahkan jabatan di atas setelah divisi tersedia.'}
                 </div>
               ) : (
                 paginatedJabatan.map((jab) => (
@@ -1352,7 +1001,7 @@ export default function MasterDivisiDanJabatan({
                           {jab.kode}
                         </span>
                         <span>
-                          {jab.namaDivisi}
+                          {jab.namaDivisi || 'Belum terhubung ke divisi'}
                           {jab.keterangan ? ` · ${jab.keterangan}` : ''}
                         </span>
                       </div>
@@ -1371,8 +1020,12 @@ export default function MasterDivisiDanJabatan({
 
                       <button
                         type="button"
-                        onClick={() => setEditingJabatan(jab)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer"
+                        onClick={() => {
+                          setGalatEdit({});
+                          setEditingJabatan(jab);
+                        }}
+                        disabled={!bisaKelola}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Pencil className="w-3.5 h-3.5 text-slate-500" />
                         <span>Edit</span>
@@ -1381,7 +1034,8 @@ export default function MasterDivisiDanJabatan({
                       <button
                         type="button"
                         onClick={() => handleToggleJabatanStatus(jab)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer"
+                        disabled={!bisaKelola || proses}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0f3d56] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {jab.status === 'aktif' ? (
                           <>
@@ -1410,7 +1064,7 @@ export default function MasterDivisiDanJabatan({
                   </strong>{' '}
                   dari{' '}
                   <strong className="font-semibold text-slate-700">
-                    {filteredJabatan.length}
+                    {jabatanTotal}
                   </strong>{' '}
                   Jabatan
                 </span>
@@ -1531,6 +1185,7 @@ export default function MasterDivisiDanJabatan({
               <button
                 type="button"
                 onClick={() => setEditingDivisi(null)}
+                aria-label="Tutup"
                 className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1538,23 +1193,7 @@ export default function MasterDivisiDanJabatan({
             </div>
 
             <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setDivisiList((prev) =>
-                  prev.map((d) =>
-                    d.id === editingDivisi.id ? editingDivisi : d,
-                  ),
-                );
-                setJabatanList((prev) =>
-                  prev.map((j) =>
-                    j.divisiId === editingDivisi.id
-                      ? { ...j, namaDivisi: editingDivisi.nama }
-                      : j,
-                  ),
-                );
-                onUpdateDivisi?.(editingDivisi);
-                setEditingDivisi(null);
-              }}
+              onSubmit={simpanEditDivisi}
               className="p-5 space-y-3.5 text-xs"
             >
               <div>
@@ -1603,12 +1242,18 @@ export default function MasterDivisiDanJabatan({
                   onChange={(e) =>
                     setEditingDivisi({
                       ...editingDivisi,
-                      keterangan: e.target.value || undefined,
+                      keterangan: e.target.value || null,
                     })
                   }
                   className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
                 />
               </div>
+
+              {(galatEdit.umum || galatEdit.kode || galatEdit.nama || galatEdit.divisiId || galatEdit.keterangan) && (
+                <p role="alert" className="text-[11px] text-rose-600">
+                  {galatEdit.umum ?? galatEdit.kode ?? galatEdit.nama ?? galatEdit.divisiId ?? galatEdit.keterangan}
+                </p>
+              )}
 
               <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
                 <button
@@ -1620,9 +1265,10 @@ export default function MasterDivisiDanJabatan({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#0d7c94] hover:bg-[#0a687d] text-white font-semibold cursor-pointer"
+                  disabled={proses}
+                  className="px-4 py-2 rounded-lg bg-[#0d7c94] hover:bg-[#0a687d] text-white font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  Simpan Perubahan
+                  {proses ? 'Menyimpan…' : 'Simpan Perubahan'}
                 </button>
               </div>
             </form>
@@ -1648,6 +1294,7 @@ export default function MasterDivisiDanJabatan({
               <button
                 type="button"
                 onClick={() => setEditingJabatan(null)}
+                aria-label="Tutup"
                 className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1655,16 +1302,7 @@ export default function MasterDivisiDanJabatan({
             </div>
 
             <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setJabatanList((prev) =>
-                  prev.map((j) =>
-                    j.id === editingJabatan.id ? editingJabatan : j,
-                  ),
-                );
-                onUpdateJabatan?.(editingJabatan);
-                setEditingJabatan(null);
-              }}
+              onSubmit={simpanEditJabatan}
               className="p-5 space-y-3.5 text-xs"
             >
               <div>
@@ -1674,7 +1312,7 @@ export default function MasterDivisiDanJabatan({
                 <select
                   value={editingJabatan.divisiId}
                   onChange={(e) => {
-                    const selected = divisiList.find(
+                    const selected = opsiDivisiEdit.find(
                       (d) => d.id === e.target.value,
                     );
                     if (selected) {
@@ -1687,9 +1325,10 @@ export default function MasterDivisiDanJabatan({
                   }}
                   className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#009bb8]"
                 >
-                  {divisiList.map((div) => (
+                  {!editingJabatan.divisiId && <option value="">Pilih divisi</option>}
+                  {opsiDivisiEdit.map((div) => (
                     <option key={div.id} value={div.id}>
-                      {div.nama} ({div.kode})
+                      {div.kode ? `${div.nama} (${div.kode})` : div.nama}
                     </option>
                   ))}
                 </select>
@@ -1723,12 +1362,18 @@ export default function MasterDivisiDanJabatan({
                   onChange={(e) =>
                     setEditingJabatan({
                       ...editingJabatan,
-                      keterangan: e.target.value || undefined,
+                      keterangan: e.target.value || null,
                     })
                   }
                   className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-[#009bb8]"
                 />
               </div>
+
+              {(galatEdit.umum || galatEdit.kode || galatEdit.nama || galatEdit.divisiId || galatEdit.keterangan) && (
+                <p role="alert" className="text-[11px] text-rose-600">
+                  {galatEdit.umum ?? galatEdit.kode ?? galatEdit.nama ?? galatEdit.divisiId ?? galatEdit.keterangan}
+                </p>
+              )}
 
               <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
                 <button
@@ -1740,9 +1385,10 @@ export default function MasterDivisiDanJabatan({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#0d7c94] hover:bg-[#0a687d] text-white font-semibold cursor-pointer"
+                  disabled={proses}
+                  className="px-4 py-2 rounded-lg bg-[#0d7c94] hover:bg-[#0a687d] text-white font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  Simpan Perubahan
+                  {proses ? 'Menyimpan…' : 'Simpan Perubahan'}
                 </button>
               </div>
             </form>

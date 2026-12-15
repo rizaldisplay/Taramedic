@@ -5,20 +5,21 @@ import { useDispatch, useSelector } from 'react-redux';
 import { RootState } from '@/store';
 import { mulaiKiosk } from '@/features/pelayanan-pasien/antrean-publik/mesin-antrean/slices/kioskSlice';
 import { PrinterProvider } from '@/lib/printer/PrinterContext';
+import { useIdentitasKlinik } from '@/lib/printer/institution';
 import { KiosqHeader } from './components/KiosqHeader';
+import { usePerangkatPublik } from '@/hooks/usePerangkatPublik';
 import { KiosqFooter } from './components/KiosqFooter';
 import DisplayAwal from './components/DisplayAwal';
 import { StepPenjamin } from './components/StepPenjamin';
 import { StepSuccess } from './components/StepSuccess';
 
-const INSTITUTION_CONFIG = {
-  institutionName: 'Klinik Taramedic',
-  institutionAddress: 'Jl. Merdeka No. 10, Jakarta',
-  institutionPhone: '031-1234567',
-};
 
 export const KiosqFlow = () => {
   const dispatch = useDispatch();
+  // Heartbeat perangkat + arahkan ke halaman pairing bila backend mewajibkan perangkat terhubung.
+  usePerangkatPublik('kiosk');
+  // Identitas klinik di tiket: diatur di Manajemen Klinik > Informasi Klinik.
+  const identitasKlinik = useIdentitasKlinik();
 
   // 0: Display Awal, 1: Pilih Jenis Pendaftaran (Langkah 1 dari 2), >= 2: Tiket Berhasil Diterbitkan
   const step = useSelector((state: RootState) => state.kiosk.step);
@@ -28,7 +29,7 @@ export const KiosqFlow = () => {
   };
 
   return (
-    <PrinterProvider config={INSTITUTION_CONFIG}>
+    <PrinterProvider config={identitasKlinik}>
       <div className="relative h-screen w-screen overflow-hidden bg-[#f8fafc] font-sans select-none">
         {/* Dekorasi tanda plus medis samar pada latar belakang (tampil setelah layar awal) */}
         {step > 0 && (
